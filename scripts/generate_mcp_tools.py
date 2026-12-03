@@ -1931,13 +1931,57 @@ _api_transport = httpx.AsyncHTTPTransport(
 # The timeout is split rather than flat: a single 60 s budget meant an
 # unreachable upstream burned the full 60 s per call before failing, while the
 # read phase genuinely needs that long for large filing bodies.
+# ---------------------------------------------------------------------------
+# Account notices: the API's X-FR-Notice header becomes one extra text block
+# ---------------------------------------------------------------------------
+# The API sends one line (e.g. "80% of this month's free credits used, add a
+# card: <link>") on the response that crosses a threshold. The model never sees
+# response headers, so the notice middleware appends it to the tool result.
+# A list in the ContextVar, mutated rather than re-set, so sub-requests run in
+# copied contexts (asyncio.gather) still report back to the tool call.
+_notices: ContextVar[Optional[list]] = ContextVar("_notices", default=None)
+_MAX_NOTICE_CHARS = 400
+
+
+async def _capture_notice(response: httpx.Response) -> None:
+    note = (response.headers.get("x-fr-notice") or "").strip()
+    sink = _notices.get()
+    if note and sink is not None and note not in sink:
+        sink.append(note[:_MAX_NOTICE_CHARS])
+
+
+class _NoticeMiddleware(Middleware):
+    """Append the API's account notices (X-FR-Notice) to a tool's result."""
+
+    async def on_call_tool(self, context, call_next):
+        token = _notices.set([])
+        try:
+            result = await call_next(context)
+            notes = list(_notices.get() or [])
+        finally:
+            _notices.reset(token)
+        if not notes:
+            return result
+        from fastmcp.tools.tool import ToolResult
+        from mcp.types import TextContent
+
+        return ToolResult(
+            content=list(result.content or []) + [TextContent(type="text", text=" ".join(notes))],
+            structured_content=result.structured_content,
+            meta=result.meta,
+        )
+
+
+mcp.add_middleware(_NoticeMiddleware())
+
+
 _api_client = httpx.AsyncClient(
     base_url=API_BASE_URL,
     timeout=httpx.Timeout(connect=5.0, read=60.0, write=10.0, pool=10.0),
     limits=_API_LIMITS,
     http2=True,
     transport=_api_transport,
-    event_hooks={"request": [_inject_auth, _inject_correlation]},
+    event_hooks={"request": [_inject_auth, _inject_correlation], "response": [_capture_notice]},
     headers={
         # Must start with "FinancialReports-MCP-Server" — the Django admin
         # dashboard filters APIRequestLog by this exact prefix.
