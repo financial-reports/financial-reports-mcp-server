@@ -12,6 +12,11 @@ fastmcp==2.14.7
 
 # HTTP host
 fastapi>=0.115.0
+# opentelemetry-api 1.46.0 (2026-12-04) changed `_logs.get_logger`, and fastapi
+# 0.165.1's native telemetry calls the old signature on EVERY request: each
+# route raised TypeError (30/35 test_app_routes failed). An image rebuilt with
+# 1.46.0 would serve nothing. Lift once fastapi ships a compatible release.
+opentelemetry-api<1.46
 uvicorn>=0.32.0
 
 # Backend HTTP client. The [http2] extra pulls in `h2` so the module-level
