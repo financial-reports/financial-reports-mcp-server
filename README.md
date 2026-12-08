@@ -7,8 +7,8 @@ English | [简体中文](README.zh-CN.md)
 [![MCP Spec](https://img.shields.io/badge/MCP-2025--11--25-green)](https://modelcontextprotocol.io)
 [![Status](https://img.shields.io/badge/status-production-green)](https://mcp.financialfilings.com/health)
 
-> **Official Model Context Protocol (MCP) server for the [FinancialFilings](https://financialfilings.com) API.**
-> Direct access from Claude (and any MCP-compatible client) to regulatory filings, financial data, and corporate information from listed companies worldwide. **26 curated tools by default** (set `MCP_FULL_SURFACE=1` for the full 74-tool surface). **Free for any FinancialFilings account.** Official filings, as published.
+> **Hosted remote Model Context Protocol (MCP) server for the [FinancialFilings](https://financialfilings.com) API (formerly FinancialReports.eu).**
+> Direct access from Claude (and any MCP-compatible client) to 53.5M+ regulatory filings, Markdown, and standardized financial data across 69 markets. **26 curated tools by default** (set `MCP_FULL_SURFACE=1` for the full 74-tool surface). **500 free monthly credits included with any FinancialFilings account.** Official filings, as published.
 
 ---
 
@@ -16,7 +16,7 @@ English | [简体中文](README.zh-CN.md)
 
 If you're an analyst, researcher, or anyone who wants to ask Claude about public-company filings:
 
-1. **Create a free account** at [financialfilings.com](https://financialfilings.com/) — the MCP connector is free for any FinancialFilings user. No paid plan required.
+1. **Create a free account** at [financialfilings.com](https://financialfilings.com/): every account includes 500 free monthly credits shared across the API and MCP connector, with no paid plan required.
 2. **Add the connector** in your MCP client — pick yours under [Connect your client](#connect-your-client) below. The two most common:
    - **Claude.ai / Claude Desktop**: find **FinancialFilings** in the [Claude directory](https://claude.ai/directory/connectors/financialreports-eu) and click **Connect**
    - **Claude Code**: `claude mcp add --transport http financialfilings https://mcp.financialfilings.com/mcp`
@@ -196,7 +196,7 @@ Two things the error page itself doesn't tell you:
 
 Set `MCP_FULL_SURFACE=1` to restore the full **74-tool** surface: the ISIC section/division/group/class hierarchy, the rest of the reference data (countries, languages, sources, line-item definitions, filing history), per-user watchlists, webhook subscriptions, the company-merge audit feed, per-exchange security listings, the agent account-onboarding endpoints (sign-up, key claim, key rotation, checkout link, owner confirmation, status), the raw `filings_markdown_search_retrieve` endpoint behind `filings_markdown_search`, the raw `filings_markdown_search_create` batch endpoint, the removed-filings feed (`filings_removed_list`, which requires a `since` timestamp), the measured accuracy of each `trust_tier` (`companies_financials_trust_tiers_retrieve` — the figure itself already travels inline on every line item as `trust_tier_accuracy`), `filings_document_retrieve` (returns a file, not JSON), a restructured call transcript as JSON (`filings_transcript_retrieve`), and one saved search's row and a preview of its next pull (`filings_search_saved_retrieve`, `filings_search_saved_preview_create`). Note that `MCP_FULL_SURFACE=1` is **not a superset**: it drops the three `get_fr_*` guide tools, which exist to stand in for the gated reference data and are emitted on the curated surface only. 23 tools are on both surfaces, 3 are default-only and 51 are gated.
 
-The shipped surface is generated from a committed, reviewed snapshot of the [FinancialFilings OpenAPI schema](https://financialreports.eu/api/schema/) (`scripts/openapi.snapshot.json`, pinned via `FR_PIN_SCHEMA=1` in CI and the Docker build), so it's deterministic and never drifts silently on a rebuild.
+The shipped surface is generated from a committed, reviewed snapshot of the [FinancialFilings OpenAPI schema](https://financialfilings.com/api/schema/) (`scripts/openapi.snapshot.json`, pinned via `FR_PIN_SCHEMA=1` in CI and the Docker build), so it's deterministic and never drifts silently on a rebuild.
 
 ### Companion skill
 
@@ -435,6 +435,6 @@ Contributions welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for development se
 
 ## Acknowledgments
 
-Special thanks to [@itisaevalex](https://github.com/itisaevalex) for the [original community-built MCP server](https://github.com/itisaevalex/financial-reports-mcp-server), which served as the proof-of-concept that motivated this official version.
+Special thanks to [@itisaevalex](https://github.com/itisaevalex) for the [original community-built MCP server](https://github.com/itisaevalex/financial-reports-mcp-server), which served as the proof-of-concept that motivated this hosted server.
 
 Built on [FastMCP](https://github.com/jlowin/fastmcp), [FastAPI](https://fastapi.tiangolo.com/), and the [Model Context Protocol](https://modelcontextprotocol.io).
