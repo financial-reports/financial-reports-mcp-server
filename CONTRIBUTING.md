@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for your interest. This server is the official MCP for the FinancialReports API, but the source is MIT-licensed and we welcome contributions.
+Thanks for your interest. This server is the hosted MCP server for the FinancialFilings API, and the source is MIT-licensed and open to contributions.
 
 ## What we accept
 
@@ -17,7 +17,7 @@ Thanks for your interest. This server is the official MCP for the FinancialRepor
 - ❌ **Speculative features** — new tools that aren't backed by an actual FR API endpoint, abstractions for hypothetical future use cases
 - ❌ **Drive-by dependency bumps** — unless they fix a CVE or a real bug
 - ❌ **Code-style-only changes** — please run the CI-gated `ruff`/`isort` commands from [Code style](#code-style) locally before submitting; PRs that only reformat existing code generally aren't merged
-- ❌ **Branding changes** — colors, copy, icons. The hosted server is FinancialReports-owned; adapt your fork instead
+- ❌ **Branding changes** - colors, copy, icons. The hosted server is FinancialFilings-owned; adapt your fork instead
 
 ## Development workflow
 
@@ -112,4 +112,4 @@ By submitting a contribution, you agree that your code will be released under th
 
 For development questions: open a GitHub issue.
 For security issues: see [SECURITY.md](SECURITY.md) — don't open a public issue.
-For questions about the FinancialReports API itself: https://financialreports.eu/contact/.
+For questions about the FinancialFilings API itself: https://financialfilings.com/contact/.

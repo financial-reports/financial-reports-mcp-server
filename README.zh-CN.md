@@ -7,8 +7,8 @@
 [![MCP Spec](https://img.shields.io/badge/MCP-2025--11--25-green)](https://modelcontextprotocol.io)
 [![Status](https://img.shields.io/badge/status-production-green)](https://mcp.financialfilings.com/health)
 
-> **[FinancialFilings](https://financialfilings.com) API 的官方 Model Context Protocol (MCP) 服务器。**
-> 在 Claude 以及任何支持 MCP 的客户端里，直接查询全球上市公司的公告、财务数据和公司信息。**默认提供 26 个精选工具**（设置 `MCP_FULL_SURFACE=1` 可开启完整的 74 个工具）。**任何 FinancialFilings 账号均可免费使用。**
+> **[FinancialFilings](https://financialfilings.com) API 的托管远程 Model Context Protocol (MCP) 服务器（原 FinancialReports.eu）。**
+> 在 Claude 以及任何支持 MCP 的客户端里，直接查询覆盖 69 个市场的 5,340 万+ 份上市公司监管公告、Markdown 正文与标准化财务数据。**默认提供 26 个精选工具**（设置 `MCP_FULL_SURFACE=1` 可开启完整的 74 个工具）。**每个 FinancialFilings 账号均包含每月 500 个免费点数。**
 
 本文是英文 [README.md](README.md) 的中文版。两者如有出入，以英文版为准。
 
@@ -18,7 +18,7 @@
 
 如果你是分析师、研究员，或者只是想让 Claude 帮你查上市公司公告：
 
-1. 在 [financialfilings.com](https://financialfilings.com/) **注册免费账号**。任何 FinancialFilings 用户都可以免费使用 MCP 连接器，不需要付费套餐。
+1. 在 [financialfilings.com](https://financialfilings.com/) **注册免费账号**。每个账号均包含每月 500 个免费点数（API 与 MCP 共享），不需要付费套餐。
 2. 在你的 MCP 客户端里**添加连接器**，具体步骤见下文[连接你的客户端](#连接你的客户端)。最常用的两种：
    - **Claude.ai / Claude Desktop**：在 [Claude 目录](https://claude.ai/directory/connectors/financialreports-eu) 中找到 **FinancialFilings**，点击 **Connect**
    - **Claude Code**：`claude mcp add --transport http financialfilings https://mcp.financialfilings.com/mcp`
@@ -198,7 +198,7 @@ mcp_servers:
 
 设置 `MCP_FULL_SURFACE=1` 可恢复完整的 **74 个工具**：ISIC 门类/大类/中类/小类层级、其余参考数据（国家、语言、数据源、财务科目定义、公告历史）、个人关注列表、Webhook 订阅、公司合并审计记录、各交易所证券上市信息、智能体账户开通相关端点（注册、领取密钥、轮换密钥、结账链接、所有者确认、状态），`filings_markdown_search` 背后的原始端点 `filings_markdown_search_retrieve`、批量搜索原始端点 `filings_markdown_search_create`、已下架公告列表（`filings_removed_list`，必须提供 `since` 时间戳）、各 `trust_tier` 的实测准确率（`companies_financials_trust_tiers_retrieve`——该数值本身已随每个财务科目以 `trust_tier_accuracy` 字段一同返回），以及 `filings_document_retrieve`（返回文件而非 JSON）。注意 `MCP_FULL_SURFACE=1` **并非默认工具集的超集**：它会去掉 3 个 `get_fr_*` 指南工具——这些工具的作用正是替代被屏蔽的参考数据端点，因此只在精选工具集中生成。两种工具集共有 23 个工具，3 个仅在默认集中，51 个仅在完整集中。
 
-对外提供的工具集由已提交并经过审核的 [FinancialFilings OpenAPI schema](https://financialreports.eu/api/schema/) 快照（`scripts/openapi.snapshot.json`，在 CI 和 Docker 构建中通过 `FR_PIN_SCHEMA=1` 固定）生成，因此结果是确定的，重新构建也不会悄悄发生变化。
+对外提供的工具集由已提交并经过审核的 [FinancialFilings OpenAPI schema](https://financialfilings.com/api/schema/) 快照（`scripts/openapi.snapshot.json`，在 CI 和 Docker 构建中通过 `FR_PIN_SCHEMA=1` 固定）生成，因此结果是确定的，重新构建也不会悄悄发生变化。
 
 ### 配套技能
 
@@ -428,6 +428,6 @@ make e2e
 
 ## 致谢
 
-特别感谢 [@itisaevalex](https://github.com/itisaevalex) 开发的[最初的社区版 MCP 服务器](https://github.com/itisaevalex/financial-reports-mcp-server)，它作为概念验证，促成了这个官方版本的诞生。
+特别感谢 [@itisaevalex](https://github.com/itisaevalex) 开发的[最初的社区版 MCP 服务器](https://github.com/itisaevalex/financial-reports-mcp-server)，它作为概念验证，促成了这一托管版本的诞生。
 
 基于 [FastMCP](https://github.com/jlowin/fastmcp)、[FastAPI](https://fastapi.tiangolo.com/) 和 [Model Context Protocol](https://modelcontextprotocol.io) 构建。

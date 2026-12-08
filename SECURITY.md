@@ -6,13 +6,13 @@
 
 Email: **security@financialreports.eu**
 
-If you don't get an acknowledgement within **3 business days**, follow up via the contact form at https://financialreports.eu/contact/ noting that you sent a security report.
+If you don't get an acknowledgement within **3 business days**, follow up via the contact form at https://financialfilings.com/contact/ noting that you sent a security report.
 
 ### What to include
 
 - A description of the vulnerability and its potential impact
 - Steps to reproduce (HTTP requests, sample payloads, or a minimal proof-of-concept)
-- Whether the issue is in the MCP server itself, the upstream FinancialReports API, or the OAuth flow
+- Whether the issue is in the MCP server itself, the upstream FinancialFilings API, or the OAuth flow
 - Your proposed fix, if you have one
 - Whether you'd like to be credited in the public disclosure (and how)
 
@@ -29,7 +29,7 @@ If you don't get an acknowledgement within **3 business days**, follow up via th
 
 | In scope | Out of scope |
 |---|---|
-| This MCP server (`mcp.financialfilings.com` and the source in this repo) | The upstream API at `api.financialreports.eu` — report those to security@financialreports.eu noting it's an API issue |
+| This MCP server (`mcp.financialfilings.com` and the source in this repo) | The upstream API at `api.financialreports.eu` - report those to security@financialreports.eu noting it's an API issue |
 | OAuth flow (Cognito proxy, PKCE, DCR) | DDoS or volumetric attacks against the public hosted server |
 | Tool call handling, input validation | Issues in dependencies (FastMCP, FastAPI, Cognito, etc.) — please report to those projects upstream |
 | OAuth-state persistence (DiskStore / Redis) | Vulnerabilities in MCP clients (Claude.ai, Cursor, etc.) — report to those vendors |

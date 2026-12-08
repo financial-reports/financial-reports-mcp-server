@@ -63,14 +63,14 @@ That is the reviewed version from the Claude directory. To track this repository
 Codex uses TOML. Add to `~/.codex/config.toml` (or a project `.codex/config.toml`):
 
 ```toml
-[mcp_servers.financialreports]
+[mcp_servers.financialfilings]
 url = "https://mcp.financialfilings.com/mcp"
 ```
 
 Then authenticate — Codex runs the OAuth browser flow for servers that support it:
 
 ```bash
-codex mcp login financialreports
+codex mcp login financialfilings
 ```
 
 ### Cursor
@@ -94,7 +94,7 @@ Project `.kilocode/mcp.json` (or the global MCP settings file):
 ```json
 {
   "mcpServers": {
-    "financialreports": {
+    "financialfilings": {
       "type": "remote",
       "url": "https://mcp.financialfilings.com/mcp"
     }
@@ -110,7 +110,7 @@ Project `.kilocode/mcp.json` (or the global MCP settings file):
 {
   "$schema": "https://opencode.ai/config.json",
   "mcp": {
-    "financialreports": {
+    "financialfilings": {
       "type": "remote",
       "url": "https://mcp.financialfilings.com/mcp",
       "enabled": true
@@ -126,7 +126,7 @@ Project `.kilocode/mcp.json` (or the global MCP settings file):
 ```json
 {
   "mcpServers": {
-    "financialreports": { "httpUrl": "https://mcp.financialfilings.com/mcp" }
+    "financialfilings": { "httpUrl": "https://mcp.financialfilings.com/mcp" }
   }
 }
 ```
@@ -137,7 +137,7 @@ Project `.kilocode/mcp.json` (or the global MCP settings file):
 
 ```yaml
 mcp_servers:
-  financialreports:
+  financialfilings:
     url: "https://mcp.financialfilings.com/mcp"
     auth: oauth
 ```
@@ -149,7 +149,7 @@ Most MCP-aware harnesses accept a `mcpServers` object. Point it at the endpoint 
 ```json
 {
   "mcpServers": {
-    "financialreports": {
+    "financialfilings": {
       "type": "streamable-http",
       "url": "https://mcp.financialfilings.com/mcp"
     }
