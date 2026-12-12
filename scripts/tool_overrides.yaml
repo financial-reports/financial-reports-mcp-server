@@ -22,6 +22,9 @@ companies_list:
     actually retrieved this session; if a candidate's data comes back empty,
     mark it "no data available" or drop it — never invent a figure to complete
     the list. A short honest list beats a long fabricated one.
+    GOING CONCERN: pass `has_going_concern_doubt=True` to screen companies
+    whose latest evaluated report carries a real going-concern warning
+    (excluding standard auditor boilerplate; unevaluated companies excluded).
   when_not_to_use: >
     Don't use if you already have a company ID from a previous call.
     Don't use for ISIN lookups — use `isins_retrieve` instead.
@@ -155,6 +158,9 @@ filings_list:
     report the cutoff as a limit — never a bare "there are no filings", and
     never that matches exist either; the response proves neither. Same for any
     other disclosure object beside an empty `results`.
+    GOING CONCERN: pass `going_concern_doubt=True` or `going_concern_status`
+    to filter evaluated annual/interim reports with real going-concern warnings
+    (excluding standard auditor boilerplate), instead of full-text search.
   when_not_to_use: >
     ARGUMENT NAMES: one company is `company` (an internal id; not
     `companies` or `company_id`); page size is `page_size` (not `limit`);
