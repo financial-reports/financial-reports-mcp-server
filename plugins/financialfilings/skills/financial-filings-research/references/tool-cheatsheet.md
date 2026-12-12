@@ -223,9 +223,9 @@ Structured rows read from insider and major-holder notices. Both are paid at the
 ### `insider_transactions_list`
 One row per line of an insider notice: US Forms 3, 4 and 5 (transactions and holdings, derivative or not) and the proposed sale on each Form 144.
 
-Key params: `company`, `company_isin`, `lei`, `countries`, `nature` (`buy`, `sell`, `award`, `exercise`, `conversion`, `gift`, `other`), `row_kind` (`transaction`, `holding`, `planned_sale`), `regime`, `insider_ref`, `transaction_date_from` / `transaction_date_to`, `release_datetime_from` / `release_datetime_to`, `filing`, `ordering` (`release_datetime`, `transaction_date`, `value`, `quantity`, `id`; prefix `-` for descending, default `-release_datetime`, nulls last; unsupported fields return HTTP 400), `page`, `page_size`.
+Key params: `company`, `company_isin`, `lei`, `countries`, `nature` (`buy`, `sell`, `award`, `exercise`, `conversion`, `gift`, `other`), `transaction_channel` (`open_market`, `offering`, `private_placement`, `off_market` on US Form 4/5 code P purchases), `row_kind` (`transaction`, `holding`, `planned_sale`), `regime`, `insider_ref`, `transaction_date_from` / `transaction_date_to`, `release_datetime_from` / `release_datetime_to`, `filing`, `ordering` (`release_datetime`, `transaction_date`, `value`, `quantity`, `id`; prefix `-` for descending, default `-release_datetime`, nulls last; unsupported fields return HTTP 400), `page`, `page_size`.
 
-Example: one company's insider sales this year are `company=<id>&nature=sell&transaction_date_from=2026-01-01`.
+Example: open-market insider buys for a company ordered largest first are `company=<id>&nature=buy&transaction_channel=open_market&ordering=-value`; one company's insider sales this year are `company=<id>&nature=sell&transaction_date_from=2026-01-01`.
 
 Pitfall: an amendment's rows (`is_amendment`) sit next to the original's, not in place of them. Drop one of the two before adding up.
 
