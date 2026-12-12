@@ -1,6 +1,6 @@
 ---
 name: company-brief
-description: Use when the user wants one company summarised from its own filings: a tear sheet, company brief, profile or overview, "summarise the latest annual report", "how did they do last year", "what are their numbers", or a results recap of the most recent interim or full-year report against the prior period and the prior year. Builds the brief from the newest filing plus standardised financials, with currency and period end on every figure, and the source filing named whenever provenance is exposed.
+description: Use when the user wants one company summarised from its own filings: a tear sheet, company brief, profile or overview, "summarise the latest annual report", "how did they do last year", "what are their numbers", or a results recap of the most recent interim or full-year report against the prior period and the prior year. Builds the brief from the newest filing plus standardised financials, with currency, period end and the source filing on every figure.
 ---
 
 # Company brief
@@ -85,7 +85,7 @@ line item, fall back to the document. Unavailable there is not absent.
 | Block | Content |
 |---|---|
 | Identity | Legal name, country, ISIN, listing status, sub-industry |
-| Source | The filing used: type, `release_datetime`, `period_ending_date`. ⚠ For figures from the structured path, cite `source_filing.id`, or the `sources` entry whose `is_selected` is `true`. `sources[]` can list several filings for one period when more than one reported it, so an arbitrary `filing_id` from that array can attribute a restated figure to the wrong report. When the response carries `sources_masked: true` the provenance is withheld, so say the source is not exposed rather than naming a filing you inferred |
+| Source | The filing used: type, `release_datetime`, `period_ending_date`, and link. ⚠ For figures from the structured path, cite `source_filing` (`id`, `filing_type`, `release_datetime`, `viewer_url` / `document_url`) even when `sources_masked: true`: `sources_masked: true` only omits the candidate `sources[]` array and `vintages[]`, not `source_filing`. When `sources[]` is present it can list several filings for one period, so use `source_filing` (or the `sources[]` entry with `is_selected: true`) rather than an arbitrary `filing_id`. Only say the source is not exposed if `source_filing` itself is actually `null` (or missing from a truncated response), and never name a filing you inferred |
 | Headline numbers | Revenue, operating profit, net income, total assets, equity, net debt where available |
 | Period comparison | Current period, prior period, same period last year |
 | Narrative | Two or three sentences of segment or strategy commentary, quoted or closely paraphrased, with the passage offset |

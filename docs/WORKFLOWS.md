@@ -140,7 +140,7 @@ can arrive today, and a check keyed on `release_datetime` skips it for good.
 ## Output formatting
 
 - Tables for comparisons, with units in headers not cells.
-- Cite the source filing for every factual claim (`filing_type`, `release_datetime`, and the direct URL from `filings_retrieve`).
+- Cite the source filing for every factual claim: for `companies_financials_retrieve`, cite `source_filing` (`id`, `filing_type`, `release_datetime`, `viewer_url` / `document_url`) even when `sources_masked: true` (which only omits candidate `sources[]` and `vintages[]`); for filing-text claims, cite `filing_type`, `release_datetime`, and the direct URL from `filings_retrieve`. Only report missing provenance if `source_filing` itself is `null` or missing.
 - Quote currency and period explicitly — never a number stripped of context.
 - Don't paste full filing text; summarize and offer to fetch specific sections.
 

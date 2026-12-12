@@ -136,8 +136,8 @@ attached.
   figure, so a table is actually comparable.
 - **Search inside filings** instead of pulling a 500,000-character document.
 - **Checks before reporting a number**, whether a figure is as-reported or
-  derived, whether its source filing can be cited, and whether a period looks
-  like it came from a different reporting entity.
+  derived, how to cite its `source_filing`, and whether a period looks like it
+  came from a different reporting entity.
 
 ## Where to go next
 

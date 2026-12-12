@@ -1,6 +1,6 @@
 ---
 name: financial-filings-research
-description: Use for questions about a public company's official filings, as published, or its financials: revenue, EBITDA, net income, debt, cash flow, 10-K/20-F/annual reports, insider transactions, peer or industry screening, or resolving a company by name, ticker, ISIN or LEI via the FinancialFilings MCP connector. Carries the workflows plus the data-quality checks that the tool schemas do not express: masked provenance, as-reported versus computed figures, and the currency and magnitude checks that catch a wrong source document.
+description: Use for questions about a public company's official filings, as published, or its financials: revenue, EBITDA, net income, debt, cash flow, 10-K/20-F/annual reports, insider transactions, peer or industry screening, or resolving a company by name, ticker, ISIN or LEI via the FinancialFilings MCP connector. Carries the workflows plus the data-quality checks that the tool schemas do not express: statement provenance, as-reported versus computed figures, and the currency and magnitude checks that catch a wrong source document.
 ---
 
 # Financial Filings Research
@@ -112,11 +112,17 @@ Financial statement data is assembled from filed documents, and a few properties
 of that process are not visible in the tool schemas. Check these before reporting
 a figure.
 
-### Provenance may not be exposed
+### Statement provenance (`source_filing` vs `sources_masked`)
 
-`companies_financials_retrieve` returns `sources_masked: true` on many accounts,
-and `source_filing` is then null. When that happens you cannot identify the
-document behind a figure, say so rather than implying the number is traceable.
+Every statement in `companies_financials_retrieve` carries `source_filing`
+(`id`, `filing_type`, `release_datetime`, `document_url`, `viewer_url`), even
+when `sources_masked: true`. `sources_masked: true` only omits the full
+candidate `sources[]` array and `vintages[]` (when `include=vintages`), not
+`source_filing` or `first_reported`. Cite `source_filing` directly; either URL
+may be null in the rare case no document is held. Only report missing
+provenance if `source_filing` itself is actually `null` (or missing from a
+truncated response; pass `line_items` or `fiscal_year_from` to keep large
+responses untruncated), and never synthesise a citation.
 
 ### "As-reported" requires both `raw_value` and `scale`
 
@@ -159,10 +165,13 @@ belongs on `source_filing_type`, not `type`.
 ## Output
 
 - Tables for comparisons; units in headers, not cells.
-- Cite the source filing per claim: `filing_type`, `release_datetime`, and the
-  URL from `filings_retrieve`. **Exception:** when `sources_masked` is true there
-  is no filing to cite. Say the source is not exposed; never synthesise a
-  citation.
+- Cite the source filing per claim: for financials from
+  `companies_financials_retrieve`, cite `source_filing` (`id`, `filing_type`,
+  `release_datetime`, `viewer_url` / `document_url`), even when
+  `sources_masked: true`; for filing-text claims, cite `filing_type`,
+  `release_datetime`, and the URL from `filings_retrieve`. Only say the source
+  is not exposed if `source_filing` itself is actually `null` or missing; never
+  synthesise a citation.
 - Always state currency and period alongside a figure.
 - Don't paste full filing text. Summarise, and offer specific sections.
 

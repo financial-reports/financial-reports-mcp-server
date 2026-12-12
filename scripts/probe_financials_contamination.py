@@ -11,10 +11,12 @@ The result is not a rounding difference. Volkswagen FY2024 returns revenue of
 EUR 35,523,197 against an actual EUR 324.7bn - wrong by ~9,140x, with no error
 and no warning.
 
-`source_filing` is NULL for every statement when `sources_masked` is true, which
-it was for 150/150 companies sampled on a standard key. A consumer therefore
-CANNOT audit which document a number came from. These two detectors work from
-the numbers alone, which is the only option available to a caller.
+Historical note (Aug 2026, pre-web#2899): when this probe was written,
+`source_filing` was null whenever `sources_masked` was true (150/150 companies
+sampled on a standard key). Since web#2899, `source_filing` is always returned
+on every statement regardless of `sources_masked` (which now omits only
+candidate `sources[]` and `vintages[]`), while these two numeric detectors
+remain useful as independent data-quality checks.
 
   A) CURRENCY MISMATCH - a statement whose currency differs from the company's
      MODAL reporting currency is almost certainly a different legal entity.

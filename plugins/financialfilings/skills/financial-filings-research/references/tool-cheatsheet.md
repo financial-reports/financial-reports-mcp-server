@@ -27,11 +27,11 @@ Returns (Company): the CompanyMinimal fields plus `description`, `homepage_link`
 ### `companies_financials_retrieve`
 Normalized financial line items. **outputSchema-advertised**: Claude can render structured cards.
 
-Key params: `id` (company, path), `fiscal_period` (`FY`/`H1`/`Q1`...), `fiscal_year`, `fiscal_year_from`, `fiscal_year_to`, `statement_type` (`BS`/`IS`/`CFS`), `line_items` (comma-separated KPI codes), `as_of`.
+Key params: `id` (company, path), `fiscal_period` (`FY`/`H1`/`Q1`...), `fiscal_year`, `fiscal_year_from`, `fiscal_year_to`, `statement_type` (`BS`/`IS`/`CFS`), `line_items` (comma-separated KPI codes), `as_of`, `include`.
 
 Not parameters: period_type, from_date, to_date. Annual is `fiscal_period='FY'`; year ranges use `fiscal_year_from` / `fiscal_year_to`.
 
-Returns: `{company_id, currency, sources_masked, filters, period_count, periods[]}`; each period carries `statements[]`, each statement `line_items[]` of `{code, name, statement_type, depth, parent_code, value, raw_value, scale, currency, source_page}`.
+Returns: `{company_id, currency, sources_masked, filters, period_count, periods[]}`; each period carries `statements[]`, each statement carries `source_filing` (`{id, filing_type, release_datetime, document_url, viewer_url}`, returned even when `sources_masked: true`, which only omits `sources[]` and `vintages[]`) and `line_items[]` of `{code, name, statement_type, depth, parent_code, value, raw_value, scale, currency, source_page}`.
 
 Pitfall: line items are normalized across markets but currency is per-filing. Don't aggregate currencies without conversion.
 
