@@ -9107,11 +9107,16 @@ _MAX_PARAM_DESCRIPTION = 320
 #   `fiscal_periods` is where `fiscal_period`'s own description sends a model
 #   for the half-year and nine-month reports (`fiscal_periods=H1,Q2`); without
 #   its text it reaches the model as a bare string with no format.
+# `going_concern_status` added with the web#12016 refresh: it accepts a comma-
+# separated list of four specific status codes (`none`, `material_uncertainty`,
+# `substantial_doubt`, `non_going_concern_basis`) and returns `400` on unknown
+# values; without its text a model sees a bare string and cannot discover the
+# legal codes.
 _DESCRIBED_PARAMS = frozenset(
     {"type", "types", "source_filing_type", "line_items", "fiscal_period",
      "cursor", "include", "primary_annual_report", "include_predecessors",
      "min_trust_tier", "min_trust_grade", "include_withheld_grades",
-     "fiscal_periods"}
+     "fiscal_periods", "going_concern_status"}
 )
 
 # Params whose schema `enum` lists the legal MEMBERS of a comma-separated list

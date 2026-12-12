@@ -9,7 +9,7 @@ Note on surface size: only a curated subset is exposed by default (`companies_*`
 ### `companies_list`
 List public companies. **First tool to call** when resolving a name/ticker to an ID.
 
-Key params: `search`, `countries` (comma-separated ISO-3166 alpha-2), `sector` / `industry_group` / `industry` / `sub_industry` (ISIC Section / Division / Group / Class codes), `isin`, `lei`, `ticker`, `cik`, `listing_status`, `page`, `page_size`, `ordering`.
+Key params: `search`, `countries` (comma-separated ISO-3166 alpha-2), `sector` / `industry_group` / `industry` / `sub_industry` (ISIC Section / Division / Group / Class codes), `isin`, `lei`, `ticker`, `cik`, `listing_status`, `has_going_concern_doubt` (boolean; screens companies by the going-concern status of their latest evaluated annual or interim report), `page`, `page_size`, `ordering`.
 
 Not parameters: country (singular) and isic_class. Use `countries`, and pass the 4-digit class code to `sub_industry`.
 
@@ -22,7 +22,7 @@ Full detail for one company. Call after `companies_list` when the user asks for 
 
 Key params: `id`.
 
-Returns (Company): the CompanyMinimal fields plus `description`, `homepage_link`, `ir_link`, `address`/`city`/`zip_code`, `country_code`, `ticker`, `sector`/`industry_group`/`industry`/`sub_industry`, `isins`/`primary_isin`, `lei`, `listing_status`/`delisting_date`, `legal_status`/`legal_form`/`jurisdiction`, `is_merged`/`merged_into`. There is no `website`, `headquarters`, or parent/subsidiary field.
+Returns (Company): the CompanyMinimal fields plus `description`, `homepage_link`, `ir_link`, `address`/`city`/`zip_code`, `country_code`, `ticker`, `sector`/`industry_group`/`industry`/`sub_industry`, `isins`/`primary_isin`, `lei`, `listing_status`/`delisting_date`, `legal_status`/`legal_form`/`jurisdiction`, `is_merged`/`merged_into`, `latest_going_concern` (nullable object with `doubt`, `status`, `source`, `evidence_quote`, `filing_id`, `filing_type`, `release_datetime`, `checked_at`). There is no `website`, `headquarters`, or parent/subsidiary field.
 
 ### `companies_financials_retrieve`
 Normalized financial line items. **outputSchema-advertised**: Claude can render structured cards.
@@ -65,9 +65,9 @@ Pitfall: `reversed_at` being set means the merge was undone. Do not follow `cano
 ### `filings_list`
 List filings across companies. **outputSchema-advertised**.
 
-Key params: `company`, `type` (one filing-type code) / `types` (comma-separated), `category` / `categories` (numeric FilingCategory ids), `countries` (comma-separated ISO2), `release_datetime_from`, `release_datetime_to`, `page_size`, `ordering`. `ordering` accepts ONLY `release_datetime`, `added_to_platform`, `id`, `filing_type_confidence` (prefix `-` to reverse); any other value is silently ignored and you get default order back. `-filing_type_confidence` puts unscored filings (NULL, over a quarter of the corpus) FIRST; add `min_confidence=0` to rank only scored filings, most confident first.
+Key params: `company`, `type` (one filing-type code) / `types` (comma-separated), `category` / `categories` (numeric FilingCategory ids), `countries` (comma-separated ISO2), `going_concern_doubt` (boolean; filters evaluated annual/interim reports with real warnings, excluding standard boilerplate), `going_concern_status` (`none`, `material_uncertainty`, `substantial_doubt`, `non_going_concern_basis`; comma-separated; unknown returns HTTP 400), `release_datetime_from`, `release_datetime_to`, `page_size`, `ordering`. `ordering` accepts ONLY `release_datetime`, `added_to_platform`, `id`, `filing_type_confidence` (prefix `-` to reverse); any other value is silently ignored and you get default order back. `-filing_type_confidence` puts unscored filings (NULL, over a quarter of the corpus) FIRST; add `min_confidence=0` to rank only scored filings, most confident first.
 
-Returns (FilingSummary): `{id, title, release_datetime, document_url, proxy_url, viewer_url, company, filing_type, processing_status, file_extension, file_size}`. `processing_status` is also on `view='full'` rows and on `filings_retrieve`; it can be null, which means unknown.
+Returns (FilingSummary): `{id, title, release_datetime, document_url, proxy_url, viewer_url, company, filing_type, processing_status, file_extension, file_size, going_concern_doubt, going_concern_status}`. `processing_status` is also on `view='full'` rows and on `filings_retrieve`; it can be null, which means unknown. `view='full'` and `filings_retrieve` also add `going_concern_source` and `going_concern_evidence`.
 
 Pitfall: the param is `type`, not `filing_type`, and the code is jurisdiction-specific (e.g. "10-K" for US issuers vs. a local annual type). Use `filing_categories_list` to find a numeric category id, then pass `category`/`categories` for cross-jurisdiction queries, categories normalise across markets.
 
@@ -76,7 +76,7 @@ Single filing detail. **outputSchema-advertised**.
 
 Key params: `id`.
 
-Returns (Filing): `id`, `company`, `filing_type`, `language`, `filing_date`, `title`, `added_to_platform`, `updated_date`, `dissemination_datetime`, `release_datetime`, `source`, `document`, `proxy_url`, `viewer_url`, `file_extension`, `file_size`, `markdown_url`, `filing_type_confidence`, `filing_type_reasoning`, `fiscal_year`, `fiscal_period`, `period_ending_date`. Also carries `processing_status` (can be null, unknown). There is no `summary`, `regulator`, `pdf_url` or `markdown_available`.
+Returns (Filing): `id`, `company`, `filing_type`, `language`, `filing_date`, `title`, `added_to_platform`, `updated_date`, `dissemination_datetime`, `release_datetime`, `source`, `document`, `proxy_url`, `viewer_url`, `file_extension`, `file_size`, `markdown_url`, `filing_type_confidence`, `filing_type_reasoning`, `fiscal_year`, `fiscal_period`, `period_ending_date`, `going_concern_doubt`, `going_concern_status`, `going_concern_source`, `going_concern_evidence`. Also carries `processing_status` (can be null, unknown). There is no `summary`, `regulator`, `pdf_url` or `markdown_available`.
 
 ### `filings_history_retrieve`
 Audit trail, every revision of a filing (originals, amendments, restatements).
