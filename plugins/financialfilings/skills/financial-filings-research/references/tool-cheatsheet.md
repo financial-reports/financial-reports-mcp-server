@@ -223,7 +223,7 @@ Structured rows read from insider and major-holder notices. Both are paid at the
 ### `insider_transactions_list`
 One row per line of an insider notice: US Forms 3, 4 and 5 (transactions and holdings, derivative or not) and the proposed sale on each Form 144.
 
-Key params: `company`, `company_isin`, `lei`, `countries`, `nature` (`buy`, `sell`, `award`, `exercise`, `conversion`, `gift`, `other`), `row_kind` (`transaction`, `holding`, `planned_sale`), `regime`, `insider_ref`, `transaction_date_from` / `transaction_date_to`, `release_datetime_from` / `release_datetime_to`, `filing`, `ordering`, `page`, `page_size`.
+Key params: `company`, `company_isin`, `lei`, `countries`, `nature` (`buy`, `sell`, `award`, `exercise`, `conversion`, `gift`, `other`), `row_kind` (`transaction`, `holding`, `planned_sale`), `regime`, `insider_ref`, `transaction_date_from` / `transaction_date_to`, `release_datetime_from` / `release_datetime_to`, `filing`, `ordering` (`release_datetime`, `transaction_date`, `value`, `quantity`, `id`; prefix `-` for descending, default `-release_datetime`, nulls last; unsupported fields return HTTP 400), `page`, `page_size`.
 
 Example: one company's insider sales this year are `company=<id>&nature=sell&transaction_date_from=2026-01-01`.
 
@@ -232,7 +232,7 @@ Pitfall: an amendment's rows (`is_amendment`) sit next to the original's, not in
 ### `major_holdings_list`
 One row per reporting person of a US Schedule 13D or 13G (and amendments): voting and dispositive power, aggregate amount owned, percent of class.
 
-Key params: `company`, `company_isin`, `lei`, `countries`, `regime`, `holder_ref`, `event_date_from` / `event_date_to`, `release_datetime_from` / `release_datetime_to`, `filing`, `ordering`, `page`, `page_size`.
+Key params: `company`, `company_isin`, `lei`, `countries`, `regime`, `holder_ref`, `event_date_from` / `event_date_to`, `release_datetime_from` / `release_datetime_to`, `filing`, `ordering` (`release_datetime`, `event_date`, `percent_of_class`, `aggregate_owned`, `id`; prefix `-` for descending, default `-release_datetime`, nulls last; unsupported fields return HTTP 400), `page`, `page_size`.
 
 Pitfall: the persons on one notice often count the same shares (a fund and its manager, the members of a group), so never sum one notice's rows. Amendments sit next to the original, as above.
 
