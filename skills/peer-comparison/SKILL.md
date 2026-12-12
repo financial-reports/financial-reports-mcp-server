@@ -125,9 +125,12 @@ trusting a cross-company number:
 - **As-reported values need `raw_value` together with `scale`.** Mixing a
   thousands-scaled value with a millions-scaled one produces a table that is
   wrong by a factor of a thousand and looks fine.
-- **Provenance may be masked.** Where the source of a figure is not exposed, do
-  not assert which filing it came from. Say the figure is standardised and leave
-  the attribution out rather than inventing it.
+- **Cite `source_filing` even when `sources_masked: true`.** Every statement in
+  `companies_financials_retrieve` carries `source_filing` (`id`, `filing_type`,
+  `release_datetime`, `viewer_url`, `document_url`); `sources_masked: true` only
+  omits the candidate `sources[]` array and `vintages[]`. Only leave attribution
+  out if `source_filing` itself is actually `null` (or missing), and never invent
+  a filing.
 
 ## Pitfalls
 
