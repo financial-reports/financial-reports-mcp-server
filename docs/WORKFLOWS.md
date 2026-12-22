@@ -36,7 +36,7 @@ tool order, and the provenance, as-reported and currency checks.
 
 Measured with `claude plugin eval` against a no-plugin baseline: each skill scores
 at or near 1.00 on its case where the same model without it scores near 0. See
-`plugins/financialfilings/evals/README.md`.
+`evals/README.md`.
 
 ## Tool decision table
 

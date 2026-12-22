@@ -27,7 +27,7 @@ import pytest
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SNAPSHOT = json.loads((ROOT / "scripts" / "openapi.snapshot.json").read_text(encoding="utf-8"))
 SCHEMAS = SNAPSHOT["components"]["schemas"]
-EVALS = ROOT / "plugins" / "financialfilings" / "evals"
+EVALS = ROOT / "evals"
 
 
 def _operation(tool: str):

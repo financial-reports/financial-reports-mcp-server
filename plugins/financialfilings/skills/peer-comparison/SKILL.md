@@ -66,13 +66,11 @@ convention, and a table that hides those differences is confidently wrong.
 Required columns: company, currency, `period_end_date`, then one column per
 metric. Period end and currency are not optional and not a footnote.
 
-```
 | Company   | Currency | Period end  | Revenue (m) | Operating profit (m) | Net income (m) |
 |-----------|----------|-------------|-------------|----------------------|----------------|
 | Company A | EUR      | 2025-12-31  | 4,210       | 512                  | 388            |
 | Company B | SEK      | 2025-08-31  | 51,900      | 4,110                | 3,002          |
 | Company C | EUR      | 2025-12-31  | 2,980       | n/a                  | 221            |
-```
 
 Four things that table does right: the currencies are not mixed into one number,
 the differing period ends are visible, the missing operating profit is `n/a`
