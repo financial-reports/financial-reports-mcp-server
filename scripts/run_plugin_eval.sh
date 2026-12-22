@@ -21,4 +21,4 @@ mkdir -p "$TMP_DIR/evals"
 rsync -a --exclude 'results/' "$EVALS_SRC/" "$TMP_DIR/evals/"
 mkdir -p "$OUT_DIR"
 
-exec claude plugin eval "$TMP_DIR" --output-dir "$OUT_DIR" "$@"
+claude plugin eval "$TMP_DIR" --output-dir "$OUT_DIR" "$@"
