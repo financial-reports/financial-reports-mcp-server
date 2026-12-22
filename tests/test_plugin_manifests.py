@@ -63,17 +63,14 @@ def test_plugin_copies_match_the_root():
     assert _tree(PLUGIN / SKILL) == _tree(ROOT / SKILL), (
         "plugins/financialfilings/skills/ and skills/ differ: edit both, or copy one over the other"
     )
-    for rel in (".mcp.json", "LICENSE"):
+    for rel in (".mcp.json", "LICENSE", "assets/icon.png"):
         assert (PLUGIN / rel).read_bytes() == (ROOT / rel).read_bytes(), rel
-    assert (PLUGIN / ".claude-plugin" / "icon.png").read_bytes() == (
-        ROOT / "assets" / "icon.png"
-    ).read_bytes(), "plugins/financialfilings/.claude-plugin/icon.png vs assets/icon.png"
 
 
 def test_plugin_paths_resolve_inside_the_plugin_folder():
     manifest = _load(PLUGIN / ".claude-plugin" / "plugin.json")
     icon = (PLUGIN / manifest["icon"]).resolve()
-    expected_icon = (PLUGIN / ".claude-plugin" / "icon.png").resolve()
+    expected_icon = (PLUGIN / "assets" / "icon.png").resolve()
     assert icon.is_file() and icon == expected_icon, manifest["icon"]
     assert (PLUGIN / SKILL / "SKILL.md").is_file()
 
@@ -91,14 +88,22 @@ def test_plugin_folder_fits_the_directory_limits():
 
 
 def test_plugin_folder_avoids_directory_auto_refused_triggers():
-    """Keep eval fixtures out of the shipped plugin bundle and block text triggers
-    that cause Anthropic's automated directory review (AUTO_REFUSED / RUNTIME_FETCH_EXEC)
-    to refuse updates."""
+    """Keep eval fixtures out of the shipped plugin bundle, keep the single icon
+    at assets/icon.png unchanged (moving or adding images relative to live b363b67
+    triggers AUTO_REFUSED 'Images or fonts that can't be checked'), and block text
+    triggers that cause Anthropic's automated directory review (AUTO_REFUSED /
+    RUNTIME_FETCH_EXEC) to refuse updates."""
     assert not (PLUGIN / "evals").exists(), (
         "evals/ must live at repo root, not inside plugins/financialfilings/"
     )
-    assert not (PLUGIN / "assets").exists(), (
-        "icon must live at plugins/financialfilings/.claude-plugin/icon.png"
+    images = [
+        str(p.relative_to(PLUGIN))
+        for p in sorted(PLUGIN.rglob("*"))
+        if p.is_file() and p.suffix.lower() in IMAGE_SUFFIXES
+    ]
+    assert images == ["assets/icon.png"], (
+        "keep only assets/icon.png inside plugins/financialfilings/ so directory "
+        f"updates do not trigger AUTO_REFUSED on changed/moved images: {images}"
     )
     offenders = []
     for path in sorted(PLUGIN.rglob("*.md")):

@@ -23,7 +23,7 @@
     "earnings",
     "mcp"
   ],
-  "icon": "./.claude-plugin/icon.png",
+  "icon": "./assets/icon.png",
   "documentationUrl": "https://financialfilings.com/mcp/",
   "supportUrl": "mailto:support@financialfilings.com",
   "privacyPolicyUrl": "https://financialfilings.com/data-privacy/",
