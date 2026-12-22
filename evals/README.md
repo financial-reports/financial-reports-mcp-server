@@ -6,8 +6,12 @@ and the STEPS taken to reach it.
 
 ## Running it
 
+`evals/` lives at the repository root (outside `plugins/financialfilings/`) so the
+Claude plugin directory does not bundle eval mocks and grader instructions into the
+shipped plugin. Run the suite through the staging helper:
+
 ```bash
-claude plugin eval plugins/financialfilings --runs 3 --judge-model sonnet
+./scripts/run_plugin_eval.sh --runs 3 --judge-model sonnet
 ```
 
 `--ablation with-without` is the default when the plugin resolves, so every case

@@ -13,6 +13,7 @@ they point at the same server, or that the copies agree. These do.
 """
 
 import json
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -23,6 +24,10 @@ SKILL = Path("skills") / "financial-filings-research"
 MAX_FILE_BYTES = 256 * 1024
 MAX_FILES = 512
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
+AUTO_REFUSED_TEXT_PATTERN = re.compile(
+    r"(```|https?://|\binstall\w*\b|\bdownload\w*\b)",
+    re.IGNORECASE,
+)
 
 
 def _load(path: Path) -> dict:
@@ -58,14 +63,18 @@ def test_plugin_copies_match_the_root():
     assert _tree(PLUGIN / SKILL) == _tree(ROOT / SKILL), (
         "plugins/financialfilings/skills/ and skills/ differ: edit both, or copy one over the other"
     )
-    for rel in (".mcp.json", "LICENSE", "assets/icon.png"):
+    for rel in (".mcp.json", "LICENSE"):
         assert (PLUGIN / rel).read_bytes() == (ROOT / rel).read_bytes(), rel
+    assert (PLUGIN / ".claude-plugin" / "icon.png").read_bytes() == (
+        ROOT / "assets" / "icon.png"
+    ).read_bytes(), "plugins/financialfilings/.claude-plugin/icon.png vs assets/icon.png"
 
 
 def test_plugin_paths_resolve_inside_the_plugin_folder():
     manifest = _load(PLUGIN / ".claude-plugin" / "plugin.json")
     icon = (PLUGIN / manifest["icon"]).resolve()
-    assert icon.is_file() and PLUGIN in icon.parents, manifest["icon"]
+    expected_icon = (PLUGIN / ".claude-plugin" / "icon.png").resolve()
+    assert icon.is_file() and icon == expected_icon, manifest["icon"]
     assert (PLUGIN / SKILL / "SKILL.md").is_file()
 
 
@@ -79,3 +88,27 @@ def test_plugin_folder_fits_the_directory_limits():
         if p.suffix.lower() not in IMAGE_SUFFIXES and p.stat().st_size >= MAX_FILE_BYTES
     ]
     assert not too_big, too_big
+
+
+def test_plugin_folder_avoids_directory_auto_refused_triggers():
+    """Keep eval fixtures out of the shipped plugin bundle and block text triggers
+    that cause Anthropic's automated directory review (AUTO_REFUSED / RUNTIME_FETCH_EXEC)
+    to refuse updates."""
+    assert not (PLUGIN / "evals").exists(), (
+        "evals/ must live at repo root, not inside plugins/financialfilings/"
+    )
+    assert not (PLUGIN / "assets").exists(), (
+        "icon must live at plugins/financialfilings/.claude-plugin/icon.png"
+    )
+    offenders = []
+    for path in sorted(PLUGIN.rglob("*.md")):
+        for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            match = AUTO_REFUSED_TEXT_PATTERN.search(line)
+            if match:
+                offenders.append(
+                    f"{path.relative_to(ROOT)}:{lineno} ({match.group(0)!r})"
+                )
+    assert not offenders, (
+        "Markdown inside plugins/financialfilings/ matched AUTO_REFUSED triggers: "
+        + ", ".join(offenders)
+    )

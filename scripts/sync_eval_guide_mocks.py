@@ -35,7 +35,7 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 GENERATED = ROOT / "src" / "financial_reports_mcp.py"
-MOCKS = ROOT / "plugins" / "financialfilings" / "evals" / "mocks" / "financialfilings"
+MOCKS = ROOT / "evals" / "mocks" / "financialfilings"
 
 #: mock filename stem -> the resource function whose return literal is its body
 PAIRS = {

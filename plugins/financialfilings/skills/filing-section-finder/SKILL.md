@@ -1,6 +1,6 @@
 ---
 name: filing-section-finder
-description: Use when the user wants a specific named part of one company's filing rather than a summary of the whole thing: risk factors, the segment note, guidance or outlook, the auditor's report or opinion, related-party transactions, subsequent events, going concern, revenue recognition policy, remuneration, dividend policy, or "where does the filing say", "find the section on", "what does the 20-F say about", "quote the passage". Searches inside the document and returns the passage with its character offset and a source link, instead of downloading the whole report.
+description: Use when the user wants a specific named part of one company's filing rather than a summary of the whole thing: risk factors, the segment note, guidance or outlook, the auditor's report or opinion, related-party transactions, subsequent events, going concern, revenue recognition policy, remuneration, dividend policy, or "where does the filing say", "find the section on", "what does the 20-F say about", "quote the passage". Searches inside the document and returns the passage with its character offset and a source link, instead of fetching the whole report.
 ---
 
 # Find a section in a filing

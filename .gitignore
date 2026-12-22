@@ -216,4 +216,4 @@ src/financial_reports_mcp.py
 .playwright-mcp/
 
 # plugin eval run artifacts (scores, reports, mock recordings)
-plugins/financialfilings/evals/results/
+evals/results/
