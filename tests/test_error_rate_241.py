@@ -617,6 +617,14 @@ async def test_http_402_redacts_opaque_tokens_and_preserves_complete_billing_url
     assert dash in msg
     assert ei.value.error_kind == "payment_required"
 
+    # SPECHT r2: URL also embedded at the end of long prose must still survive intact.
+    embedded_copy = mcp_module._upstream_402_copy(
+        json.dumps({"detail": ("payment overdue " * 40) + dash, "dashboard_url": dash})
+    )
+    assert dash in embedded_copy
+    assert len(embedded_copy) <= mcp_module._MAX_UPSTREAM_COPY
+    assert embedded_copy.count(dash) == 1
+
 
 @pytest.mark.asyncio
 async def test_5xx_retry_after_cap_stays_at_2s(

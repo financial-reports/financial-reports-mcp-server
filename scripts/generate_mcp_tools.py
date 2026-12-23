@@ -2966,14 +2966,18 @@ def _upstream_402_copy(body_text: str) -> str:
     prose = _redact_opaque(
         " ".join(" ".join(p.split()) for p in raw_parts if isinstance(p, str) and p.strip())
     )
-    tail_urls = [u for u in urls if u not in prose]
     kept_urls: list[str] = []
     url_len = 0
-    for u in tail_urls:
+    for u in urls:
         needed = len(u) + (1 if kept_urls else 0)
         if url_len + needed <= _MAX_UPSTREAM_COPY:
             kept_urls.append(u)
             url_len += needed
+    # Remove reserved URLs from prose before budgeting/truncating so an embedded
+    # copy is neither duplicated nor sliced off when prose exceeds the cap (SPECHT r2).
+    for u in kept_urls:
+        if u in prose:
+            prose = " ".join(prose.replace(u, "").split())
     url_suffix = " ".join(kept_urls)
     if prose:
         budget = _MAX_UPSTREAM_COPY - (len(url_suffix) + 1 if url_suffix else 0)
