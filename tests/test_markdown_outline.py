@@ -254,14 +254,20 @@ async def test_an_older_api_without_the_route_is_not_a_missing_filing(
 
 @pytest.mark.asyncio
 async def test_a_json_404_is_the_endpoints_own_answer(mcp_module, respx_router) -> None:
-    """No Markdown yet (a `reason` body) keeps the markdown 404's own hint."""
+    """Expected markdown unavailability returns a structured non-error status (#241);
+    an unknown/missing-filing JSON 404 still raises UpstreamHTTPError."""
+    from src import usage_analytics
+
+    usage_analytics._tool_expected_miss.set(None)
     respx_router.get(OUTLINE).mock(return_value=httpx.Response(404, json={
         "detail": "Processed content not found for this filing.",
         "processing_status": "QUEUED", "reason": "not_processed", "retryable": True}))
-    with pytest.raises(mcp_module.UpstreamHTTPError) as exc:
-        await _fn(mcp_module)(filing_id=7)
-    assert exc.value.error_kind == "markdown_pending"
-    assert "still being converted" in str(exc.value)
+    out = await _fn(mcp_module)(filing_id=7)
+    assert "still being converted" in out
+    assert "status: markdown_pending" in out
+    miss = usage_analytics._tool_expected_miss.get()
+    assert miss is not None and miss["error_kind"] == "markdown_pending"
+    assert miss["upstream_status"] == 404
 
     respx_router.get(OUTLINE).mock(return_value=httpx.Response(404, json={"detail": "Not found."}))
     with pytest.raises(mcp_module.UpstreamHTTPError) as exc:

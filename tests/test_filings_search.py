@@ -308,18 +308,19 @@ async def test_any_other_404_stays_an_error(
 
 
 @pytest.mark.asyncio
-async def test_search_busy_is_retried_once_then_says_busy_not_rate_limited(
+async def test_search_busy_is_retried_within_budget_then_says_busy_not_rate_limited(
     mcp_module, monkeypatch, fake_access_token, respx_router
 ):
     """429 search_busy (in-flight cap, Retry-After 2, unbilled) is not an account
-    limit: it is retried once, and if still busy the model is told to retry,
-    not that the account is rate limited."""
+    limit: it is retried up to _RETRY_429_MAX_RETRIES (2) within the sleep
+    budget, and if still busy the model is told to retry, not that the account
+    is rate limited."""
     _auth_as(mcp_module, monkeypatch, fake_access_token)
     route = respx_router.get(SEARCH_URL).mock(return_value=httpx.Response(
         429, json=BUSY, headers={"Retry-After": "2"}))
     with pytest.raises(mcp_module.UpstreamHTTPError) as exc:
         await _tool(mcp_module)(queries=["going concern"])
-    assert route.call_count == 2, "Retry-After 2 is within the retry cap"
+    assert route.call_count == 3, "Retry-After 2 fits twice inside the 8s 429 retry budget"
     msg = str(exc.value)
     assert "busy" in msg and "not an account limit" in msg
     assert "Retry after 2s" in msg

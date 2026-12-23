@@ -277,6 +277,7 @@ Architecture:
 """
 import asyncio
 import base64
+import hashlib
 import ipaddress
 import json as _json
 import logging
@@ -317,6 +318,7 @@ from src.usage_analytics import (
     UsageAnalyticsMiddleware,
     build_emitter_from_env,
     current_call_id,
+    record_expected_miss,
     record_result_count,
     record_returned_entities,
     record_tool_error,
@@ -388,6 +390,17 @@ def _configure_logging() -> None:
         formatter = _StructuredLogFormatter("%(name)s: %(message)s")
         for handler in logging.getLogger().handlers:
             handler.setFormatter(formatter)
+
+    # FastMCP installs two synchronous RichHandlers (with rich_tracebacks=True)
+    # on the `fastmcp` logger at import time with propagate=False. Under a 429
+    # or quota burst on 1-vCPU Cloud Run, rendering Rich syntax-highlighted
+    # tracebacks blocks the asyncio event loop ~500-900ms per raised ToolError
+    # (turning bursts into 13-44s latency spikes) and splits multi-line output
+    # across Cloud Logging entries. Route fastmcp logs through the root handler.
+    fastmcp_logger = logging.getLogger("fastmcp")
+    fastmcp_logger.handlers.clear()
+    fastmcp_logger.propagate = True
+    fastmcp_logger.setLevel(level)
 
 
 _configure_logging()
@@ -1990,19 +2003,74 @@ _api_client = httpx.AsyncClient(
 )
 
 # ---------------------------------------------------------------------------
-# Retrying transient upstream failures — GET only
+# Retrying transient upstream failures
 # ---------------------------------------------------------------------------
-# One retry, GET only. POST is deliberately excluded: the upstream POST surface
-# (webhooks, watchlist) is not idempotent, and replaying a request that may
-# already have been applied is the exact failure mode this restriction prevents.
+# 502/503/504 and transport failures stay capped at ONE retry (e.g. a slow 10s
+# query 503 retried once is already ~21s; a second retry would hit the 30s ALB
+# backend timeout). Retryable 429s (burst_limit, search_busy, batch_busy,
+# rate_limited) get bounded multi-retry within `_RETRY_429_BUDGET` (8s total
+# sleep, well below the 30s ALB ceiling) with jitter so parallel callers do not
+# stampede on the exact second boundary. Non-idempotent POSTs (webhooks,
+# watchlist) remain unretried in POST_TOOL_TEMPLATE.
 _RETRY_STATUSES = frozenset({502, 503, 504})
 _RETRY_BACKOFF = 0.25
 _RETRY_JITTER = 0.25
-# DRF hands out Retry-After values of 47 s on burst limits and up to 1_209_600 s
-# (14 days) on quota errors. Anything past this cap outlives every MCP client's
-# tool timeout, so we skip the retry rather than clamp down to the cap —
-# clamping would guarantee a second request the upstream has already refused.
-_RETRY_AFTER_MAX = 2.0
+# DRF hands out Retry-After values up to ~47s on 60s burst windows and up to
+# 1_209_600s (14 days) on quota errors. Anything past this cap risks hitting
+# the 30s external ALB timeout or MCP client tool timeouts, so we skip retrying
+# rather than clamping DRF burst windows (clamping a deterministic sliding
+# window guarantees a second refused request).
+_RETRY_AFTER_MAX = 8.0
+_RETRY_429_MAX_RETRIES = 2
+_RETRY_429_BUDGET = 8.0
+# Batch-search 429s (`batch_busy`, USER_SLOTS concurrency cap) free in p50=10ms
+# / p90=3.1s even when an older upstream emits Retry-After: 10 (the deadline
+# constant), so short capped backoff clears collisions well under the budget.
+_RETRY_BATCH_BUSY_MAX_RETRIES = 3
+_BATCH_BUSY_BACKOFFS = (0.5, 1.5, 3.0)
+
+# Per-caller in-process concurrency gate for filings_markdown_search_batch so
+# parallel tool fan-outs hitting the same Cloud Run instance queue smoothly
+# instead of tripping upstream USER_SLOTS with 429s. Entries are refcounted and
+# evicted on release so idle callers never leak memory.
+_BATCH_USER_CONCURRENCY = 2
+_BATCH_USER_ACQUIRE_TIMEOUT = 10.0
+_batch_user_gates: dict[str, list[Any]] = {}
+
+
+def _batch_caller_key() -> str:
+    tok = _current_token.get()
+    if tok:
+        return hashlib.sha256(tok.encode("utf-8")).hexdigest()[:24]
+    return "anon"
+
+
+@asynccontextmanager
+async def _batch_user_slot() -> AsyncIterator[None]:
+    """Pace same-replica parallel batch searches per caller without leaking state."""
+    key = _batch_caller_key()
+    entry = _batch_user_gates.get(key)
+    if entry is None:
+        entry = [asyncio.Semaphore(_BATCH_USER_CONCURRENCY), 0]
+        _batch_user_gates[key] = entry
+    entry[1] += 1
+    sem: asyncio.Semaphore = entry[0]
+    acquired = False
+    try:
+        try:
+            await asyncio.wait_for(sem.acquire(), timeout=_BATCH_USER_ACQUIRE_TIMEOUT)
+            acquired = True
+        except asyncio.TimeoutError:
+            # Never turn a slow sibling batch into a local timeout failure:
+            # fall through and let upstream decide.
+            logger.warning("batch semaphore acquire timed out after %.1fs; proceeding", _BATCH_USER_ACQUIRE_TIMEOUT)
+        yield
+    finally:
+        if acquired:
+            sem.release()
+        entry[1] -= 1
+        if entry[1] <= 0 and _batch_user_gates.get(key) is entry:
+            _batch_user_gates.pop(key, None)
 
 
 async def _retry_sleep(seconds: float) -> None:
@@ -2010,65 +2078,119 @@ async def _retry_sleep(seconds: float) -> None:
     await asyncio.sleep(seconds)
 
 
-def _retry_delay(status: int, body_text: str, retry_after: str) -> Optional[float]:
-    """Seconds to wait before the single retry, or None to fail immediately.
+def _retry_delay(
+    status: int,
+    body_text: str,
+    retry_after: str,
+    *,
+    attempt: int = 0,
+    remaining_budget: Optional[float] = None,
+) -> Optional[float]:
+    """Seconds to wait before the next retry, or None to fail immediately.
 
-    5xx is narrowed to 502/503/504 — the load-balancer/gateway family that is
-    genuinely transient. 500 and 501 are usually deterministic, so retrying them
-    just doubles the latency of a guaranteed failure.
+    5xx is narrowed to 502/503/504 and capped at 1 retry (`attempt == 0`):
+    500/501 are usually deterministic, and a second retry on a slow 10s query
+    503 would breach the 30s external ALB backend timeout.
 
-    For 429 the decision is delegated to the #74 classifier rather than
-    re-derived: only `burst_limit` and `rate_limited` can clear inside a tool
-    call, while `quota_exhausted` / `spend_cap_daily` / `spend_ceiling_monthly`
-    do not reset within the period. `_classify_upstream_429` deliberately routes
-    unknown and malformed bodies to `rate_limited`, so testing against
-    `_NON_RETRYABLE_429` inherits that intended asymmetry for free.
+    For 429 the decision delegates to `_classify_upstream_429`:
+    `quota_exhausted` / `spend_cap_daily` / `spend_ceiling_monthly` never retry.
+    `batch_busy` uses short exponential backoff (up to 3 retries within the
+    remaining sleep budget) because in-flight batch slots clear in ~0.4-3s even
+    when an older upstream advertises a static 10s deadline header. Other
+    retryable 429s (`burst_limit`, `search_busy`, `rate_limited`) honor numeric
+    `Retry-After` up to the remaining budget (max 8s) with light jitter, up to
+    2 retries.
     """
-    if status == 429:
-        if _classify_upstream_429(body_text) in _NON_RETRYABLE_429:
-            return None
-    elif status not in _RETRY_STATUSES:
+    budget = (
+        _RETRY_AFTER_MAX
+        if remaining_budget is None
+        else min(_RETRY_AFTER_MAX, remaining_budget)
+    )
+    if budget < 0:
         return None
-    elif status == 503 and _is_search_too_slow(body_text):
+    if status == 429:
+        kind = _classify_upstream_429(body_text)
+        if kind in _NON_RETRYABLE_429:
+            return None
+        if kind == "batch_busy":
+            if attempt >= _RETRY_BATCH_BUSY_MAX_RETRIES:
+                return None
+            base = _BATCH_BUSY_BACKOFFS[min(attempt, len(_BATCH_BUSY_BACKOFFS) - 1)]
+            if retry_after:
+                ra = float(int(retry_after))
+                if 0 < ra <= base:
+                    base = ra
+            wait = base + random.uniform(0.0, _RETRY_JITTER)
+            return wait if wait <= budget else None
+        if attempt >= _RETRY_429_MAX_RETRIES:
+            return None
+        if retry_after:
+            wait = float(int(retry_after))
+            if wait > budget:
+                return None
+            # Add light jitter so parallel burst callers do not wake on the
+            # exact same millisecond, while staying inside the wait budget.
+            jitter = random.uniform(0.0, _RETRY_JITTER)
+            return min(wait + jitter, budget)
+        wait = _RETRY_BACKOFF * (attempt + 1) + random.uniform(0.0, _RETRY_JITTER)
+        return wait if wait <= budget else None
+    if status not in _RETRY_STATUSES or attempt >= 1:
+        return None
+    if status == 503 and _is_search_too_slow(body_text):
         return None  # the same heavy search would fail again, at the node's expense
     if retry_after:
         wait = float(int(retry_after))
-        return wait if wait <= _RETRY_AFTER_MAX else None
+        return wait if wait <= budget else None
     return _RETRY_BACKOFF + random.uniform(0.0, _RETRY_JITTER)
 
 
 async def _api_get(url: str, **kwargs: Any) -> httpx.Response:
-    """GET the upstream, retrying once on a transient failure.
+    """GET the upstream with bounded retries on transient failures and 429s.
 
     Retries by re-calling `.get()`, never by re-sending the same Request object.
     That matters: `_inject_auth` is a per-Request event hook, so a fresh Request
     re-runs the fail-closed credential guard with the current `_current_token`.
     Re-sending a built Request would skip the hook entirely.
     """
-    try:
-        response = await _api_client.get(url, **kwargs)
-    except (httpx.TimeoutException, httpx.NetworkError) as exc:
-        logger.warning(
-            "upstream GET transport error, retrying once: %s",
-            exc.__class__.__name__,
-        )
-        await _retry_sleep(_RETRY_BACKOFF + random.uniform(0.0, _RETRY_JITTER))
-        return await _api_client.get(url, **kwargs)
+    slept = 0.0
+    attempt = 0
+    transport_retried = False
+    while True:
+        try:
+            response = await _api_client.get(url, **kwargs)
+        except (httpx.TimeoutException, httpx.NetworkError) as exc:
+            if transport_retried or attempt > 0:
+                raise
+            transport_retried = True
+            logger.warning(
+                "upstream GET transport error, retrying once: %s",
+                exc.__class__.__name__,
+            )
+            await _retry_sleep(_RETRY_BACKOFF + random.uniform(0.0, _RETRY_JITTER))
+            return await _api_client.get(url, **kwargs)
 
-    delay = _retry_delay(response.status_code, response.text, _retry_after_seconds(response))
-    if delay is None:
-        return response
-    logger.warning(
-        "upstream GET returned %s, retrying once after %.2fs",
-        response.status_code,
-        delay,
-    )
-    await _retry_sleep(delay)
-    return await _api_client.get(url, **kwargs)
+        delay = _retry_delay(
+            response.status_code,
+            response.text,
+            _retry_after_seconds(response),
+            attempt=attempt,
+            remaining_budget=_RETRY_429_BUDGET - slept,
+        )
+        if delay is None:
+            return response
+        attempt += 1
+        slept += delay
+        logger.warning(
+            "upstream GET returned %s, retry %d after %.2fs",
+            response.status_code,
+            attempt,
+            delay,
+        )
+        await _retry_sleep(delay)
 
 
 async def _api_post(url: str, **kwargs: Any) -> httpx.Response:
-    """POST the upstream, retrying once on a transient failure.
+    """POST the upstream with bounded retries on transient failures and 429s.
 
     The same policy and the same per-Request auth-hook reasoning as `_api_get`;
     see that docstring for why a retry re-calls the verb instead of re-sending a
@@ -2091,104 +2213,115 @@ async def _api_post(url: str, **kwargs: Any) -> httpx.Response:
     here either: those are facts about the account and the second attempt would
     spend latency to be told the same thing.
     """
-    try:
-        response = await _api_client.post(url, **kwargs)
-    except (httpx.TimeoutException, httpx.NetworkError) as exc:
-        logger.warning(
-            "upstream POST transport error, retrying once: %s",
-            exc.__class__.__name__,
-        )
-        await _retry_sleep(_RETRY_BACKOFF + random.uniform(0.0, _RETRY_JITTER))
-        return await _api_client.post(url, **kwargs)
+    slept = 0.0
+    attempt = 0
+    transport_retried = False
+    while True:
+        try:
+            response = await _api_client.post(url, **kwargs)
+        except (httpx.TimeoutException, httpx.NetworkError) as exc:
+            if transport_retried or attempt > 0:
+                raise
+            transport_retried = True
+            logger.warning(
+                "upstream POST transport error, retrying once: %s",
+                exc.__class__.__name__,
+            )
+            await _retry_sleep(_RETRY_BACKOFF + random.uniform(0.0, _RETRY_JITTER))
+            return await _api_client.post(url, **kwargs)
 
-    delay = _retry_delay(response.status_code, response.text, _retry_after_seconds(response))
-    if delay is None:
-        return response
-    logger.warning(
-        "upstream POST returned %s, retrying once after %.2fs",
-        response.status_code,
-        delay,
-    )
-    await _retry_sleep(delay)
-    return await _api_client.post(url, **kwargs)
+        delay = _retry_delay(
+            response.status_code,
+            response.text,
+            _retry_after_seconds(response),
+            attempt=attempt,
+            remaining_budget=_RETRY_429_BUDGET - slept,
+        )
+        if delay is None:
+            return response
+        attempt += 1
+        slept += delay
+        logger.warning(
+            "upstream POST returned %s, retry %d after %.2fs",
+            response.status_code,
+            attempt,
+            delay,
+        )
+        await _retry_sleep(delay)
 
 
 @asynccontextmanager
 async def _api_stream_get(url: str, **kwargs: Any) -> AsyncIterator[httpx.Response]:
-    """Streaming GET, retrying once on a transient failure.
+    """Streaming GET with bounded retries on pre-body transient failures and 429s.
 
     The retry decision is made on the status line, before any body byte is
     consumed. A mid-body failure must NEVER be retried: re-streaming could
     re-download up to _MAX_FILING_BYTES. The `handed_off` flag is what enforces
-    that — once the response is yielded to the caller, a timeout raised inside
+    that: once the response is yielded to the caller, a timeout raised inside
     the caller's own `aiter_bytes()` loop surfaces here, and re-raising is the
     only correct response.
 
-    Classifying a 429 needs the body, so it is read here — BOUNDED, because an
+    Classifying a 429 needs the body, so it is read here -- BOUNDED, because an
     unbounded `aread()` happens before any caller-side budget exists and a
     concurrent caller buffers one body per in-flight request.
 
     The bounded read CONSUMES the stream, unlike the `aread()` it replaced,
     which cached. So a 429 that will NOT be retried can no longer be yielded:
     the caller's `aread()`/`.text` would raise `StreamConsumed`, and
-    `quota_exhausted` is non-retryable and ~90% of all upstream errors. Such a
-    429 is raised HERE instead, from the buffered prefix, which is what the
-    caller would have done with it anyway (#104: an upstream failure must stay
-    an error, never a successful string).
+    `quota_exhausted` is non-retryable. Such a 429 is raised HERE instead, from
+    the buffered prefix, which is what the caller would have done with it anyway
+    (#104: an upstream failure must stay an error, never a successful string).
     """
-    delay: Optional[float] = None
-    handed_off = False
-    try:
-        async with _api_client.stream("GET", url, **kwargs) as response:
-            body_text = ""
-            if response.status_code == 429:
-                # BOUNDED. `aread()` buffers the whole body, and this happens
-                # INSIDE the helper before the response is yielded — so no
-                # caller-side byte budget can see it, and a concurrent caller
-                # buffers one body per in-flight request. Our own 429 is small,
-                # but an intermediary's (a CDN error page) is not bounded by us.
-                # A prefix is enough, but NOT for the reason an earlier version
-                # of this comment claimed: `_classify_upstream_429` parses the
-                # WHOLE document, so a capped body does not parse at all. What
-                # makes the cap safe is `_429_type_from_prefix`, which recovers
-                # `type` from the prefix. (Our own 429 is the DRF-replaced
-                # payload, a few hundred chars, so the cap is not reached by it;
-                # an intermediary's CDN page is not valid JSON at any length.)
-                chunks = bytearray()
-                async for _c in response.aiter_bytes():
-                    chunks.extend(_c[: _MAX_ERROR_BODY - len(chunks)])
-                    if len(chunks) >= _MAX_ERROR_BODY:
-                        break
-                body_text = bytes(chunks).decode("utf-8", errors="replace")
-            delay = _retry_delay(
-                response.status_code, body_text, _retry_after_seconds(response)
-            )
-            if delay is None:
+    slept = 0.0
+    attempt = 0
+    transport_retried = False
+    while True:
+        delay: Optional[float] = None
+        handed_off = False
+        try:
+            async with _api_client.stream("GET", url, **kwargs) as response:
+                body_text = ""
                 if response.status_code == 429:
-                    # Stream already consumed by the bounded classification read
-                    # above — yielding it hands the caller a response whose body
-                    # cannot be read. Raise from the prefix we buffered.
-                    _raise_upstream_text_error(response, body_text)
-                handed_off = True
-                yield response
-                return
+                    chunks = bytearray()
+                    async for _c in response.aiter_bytes():
+                        chunks.extend(_c[: _MAX_ERROR_BODY - len(chunks)])
+                        if len(chunks) >= _MAX_ERROR_BODY:
+                            break
+                    body_text = bytes(chunks).decode("utf-8", errors="replace")
+                delay = _retry_delay(
+                    response.status_code,
+                    body_text,
+                    _retry_after_seconds(response),
+                    attempt=attempt,
+                    remaining_budget=_RETRY_429_BUDGET - slept,
+                )
+                if delay is None:
+                    if response.status_code == 429:
+                        _raise_upstream_text_error(response, body_text)
+                    handed_off = True
+                    yield response
+                    return
+                attempt += 1
+                slept += delay
+                logger.warning(
+                    "upstream stream returned %s, retry %d after %.2fs",
+                    response.status_code,
+                    attempt,
+                    delay,
+                )
+        except (httpx.TimeoutException, httpx.NetworkError) as exc:
+            if handed_off or transport_retried or attempt > 0:
+                raise
+            transport_retried = True
+            attempt += 1
             logger.warning(
-                "upstream stream returned %s, retrying once after %.2fs",
-                response.status_code,
-                delay,
+                "upstream stream transport error, retrying once: %s",
+                exc.__class__.__name__,
             )
-    except (httpx.TimeoutException, httpx.NetworkError) as exc:
-        if handed_off:
-            raise
-        logger.warning(
-            "upstream stream transport error, retrying once: %s",
-            exc.__class__.__name__,
-        )
-        delay = _RETRY_BACKOFF + random.uniform(0.0, _RETRY_JITTER)
+            delay = _RETRY_BACKOFF + random.uniform(0.0, _RETRY_JITTER)
+            slept += delay
 
-    await _retry_sleep(delay)
-    async with _api_client.stream("GET", url, **kwargs) as response:
-        yield response
+        await _retry_sleep(delay)
 
 
 def _auth_error(msg: str) -> str:
@@ -2480,6 +2613,9 @@ _RATE_LIMIT_KINDS = {
     # GET /filings/search/ only (web cross_search.SearchBusy): the in-flight
     # search cap, not an account limit. Retryable, Retry-After 2, never billed.
     "search_busy": "search_busy",
+    # POST /filings/markdown/search/ (web markdown_batch._busy): per-owner or
+    # global concurrency slot cap, not an account limit. Retryable, never billed.
+    "batch_busy": "batch_busy",
 }
 
 # The 429s that retrying cannot fix within the current period. These get the
@@ -2553,9 +2689,16 @@ def _classify_upstream_429(body_text: str) -> str:
     if payload is None:
         return _429_type_from_prefix(body_text)
     raw_type = payload.get("type")
-    if not isinstance(raw_type, str):
-        return "rate_limited"
-    return _RATE_LIMIT_KINDS.get(raw_type, "rate_limited")
+    if isinstance(raw_type, str):
+        return _RATE_LIMIT_KINDS.get(raw_type, "rate_limited")
+    # Legacy web markdown_batch._busy returned {"detail": "...batch search...", "scope": "user"|"global"}
+    # without a `type` key; recognise it so retries work before and after web deploys.
+    if (
+        payload.get("scope") in ("user", "global")
+        and "batch search" in str(payload.get("detail") or "").lower()
+    ):
+        return "batch_busy"
+    return "rate_limited"
 
 
 def _upstream_429_copy(body_text: str) -> str:
@@ -2771,10 +2914,29 @@ def _history_window_copy(body_text: str) -> str:
     return sanitize_error_detail(text, max_len=_MAX_UPSTREAM_4XX_COPY) if text else ""
 
 
+def _upstream_402_copy(body_text: str) -> str:
+    """Billing remediation copy for an HTTP 402 Payment Required response."""
+    payload = _parse_upstream_json(body_text)
+    if payload is None:
+        return ""
+    parts = [
+        payload.get("message") or payload.get("detail"),
+        payload.get("resolution"),
+    ]
+    text = " ".join(p.strip() for p in parts if isinstance(p, str) and p.strip())
+    for url_key in ("dashboard_url", "upgrade_url", "payg_url"):
+        u = payload.get(url_key)
+        if isinstance(u, str) and u.startswith("https://") and u not in text:
+            text = f"{text} {u}".strip()
+    return sanitize_error_detail(text, max_len=_MAX_UPSTREAM_COPY) if text else ""
+
+
 def _upstream_copy(status: int, body_text: str) -> str:
     """The upstream's own words to forward for this status, or ""."""
     if status == 429:
         return _upstream_429_copy(body_text)
+    if status == 402:
+        return _upstream_402_copy(body_text)
     if status == 404 and _classify_upstream_404(body_text) == "history_window":
         return _history_window_copy(body_text)
     if status == 401 or status >= 500 or status < 400:
@@ -2795,6 +2957,8 @@ def _retry_after_seconds(response: httpx.Response) -> str:
 
 def _classify_upstream_error(status: int, body_text: str) -> str:
     """Compute the `error_kind` for any non-2xx upstream response."""
+    if status == 402:
+        return "payment_required"
     if status == 403:
         return _classify_upstream_403(body_text)
     if status == 401:
@@ -2823,9 +2987,10 @@ def _classify_upstream_404(body_text: str) -> str:
 
     A conversion still queued is retryable and is not a missing filing; telling
     the model "does not exist" made it give up on a filing that would have been
-    readable minutes later (#135 review). A body carrying `history_window` is
-    an existing filing outside the plan's history window (#149). Any other 404
-    stays "unknown".
+    readable minutes later (#135 review). A FAILED conversion is distinguished
+    from not_scheduled (#190) so models are never told it may appear later. A
+    body carrying `history_window` is an existing filing outside the plan's
+    history window (#149). Any other 404 stays "unknown".
     """
     payload = _parse_upstream_json(body_text) or {}
     if isinstance(payload.get("history_window"), dict):
@@ -2833,12 +2998,48 @@ def _classify_upstream_404(body_text: str) -> str:
         return "history_window"
     reason = payload.get("reason")
     if reason == "not_processed":
+        if str(payload.get("processing_status") or "").upper() == "FAILED":
+            return "markdown_failed"
         if payload.get("retryable") is True:
             return "markdown_pending"
         return "markdown_not_scheduled"
     if reason == "no_narrative_content":
         return "markdown_no_content"
+    if reason == "content_missing":
+        return "markdown_content_missing"
     return "unknown"
+
+
+# Expected markdown-unavailability 404 kinds that return a structured non-error
+# string (isError: false) while logging status="ok", has_data=False,
+# upstream_status=404, error_kind=<kind>. Excludes `history_window` (plan gate)
+# and `unknown` (missing filing ID), which stay loud UpstreamHTTPError (#241).
+_MARKDOWN_MISS_KINDS = frozenset(
+    {
+        "markdown_pending",
+        "markdown_failed",
+        "markdown_not_scheduled",
+        "markdown_no_content",
+        "markdown_content_missing",
+    }
+)
+
+
+def _markdown_unavailable_result(
+    response: httpx.Response,
+    body_text: str,
+    *,
+    filing_id: int,
+) -> Optional[str]:
+    """Return a non-error status message for expected markdown-unavailable 404s, or None."""
+    if response.status_code != 404:
+        return None
+    kind = _classify_upstream_404(body_text)
+    if kind not in _MARKDOWN_MISS_KINDS:
+        return None
+    record_expected_miss(404, kind, request_id=_upstream_request_id(response))
+    hint = _upstream_hint(404, kind, retry_after=_retry_after_seconds(response))
+    return f"Markdown unavailable for filing {filing_id} (status: {kind}): {hint}"
 
 
 # Response headers we will accept as an upstream request identifier, in order of
@@ -2903,6 +3104,28 @@ def _upstream_hint(
             "not a credentials problem, so reconnecting will not help."
         )
         return f"{base} Tell the user: {upstream_copy}" if upstream_copy else base
+    if status == 402:
+        link = (
+            " Show the user every URL in that message as a clickable link, "
+            "exactly as written; do not shorten or rewrite it."
+            if "https://" in upstream_copy
+            else ""
+        )
+        base = (
+            "This is an account billing issue, not an argument error: retrying, "
+            "or calling other tools that fetch FinancialFilings data, will fail "
+            "the same way. Do not call any tool that fetches FinancialFilings "
+            "data again until the user resolves billing."
+        )
+        if upstream_copy:
+            return (
+                f"{base} Stop and tell the user in one sentence what happened."
+                f"{link} Message for the user: {upstream_copy}"
+            )
+        return (
+            f"{base} Stop and ask the user to update their payment method in "
+            "their FinancialFilings dashboard."
+        )
     if status == 404 and error_kind == "markdown_pending":
         wait = f"after {retry_after} seconds" if retry_after else "in a few minutes"
         return (
@@ -2910,12 +3133,19 @@ def _upstream_hint(
             f"is not a missing filing. Retry {wait}. Meanwhile a human can open "
             "the filing's raw document."
         )
+    if status == 404 and error_kind == "markdown_failed":
+        return (
+            "This filing exists, but its Markdown conversion failed, so the "
+            "text will not become available by waiting; do not retry. Use the "
+            "filing's raw document (`document` / `document_url`) or choose a "
+            "different filing."
+        )
     if status == 404 and error_kind == "markdown_not_scheduled":
         # retryable=false here means "stop polling now", not "never": the
         # filing may be scheduled later, which makes markdown_url non-null.
         return (
             "This filing exists but its Markdown is not scheduled for "
-            "conversion yet, so do not retry now. It may become available "
+            "conversion right now, so do not retry now. It may become available "
             "later (its `markdown_url` becomes non-null). For now use the "
             "filing's raw document (`document` / `document_url`) or a "
             "different filing."
@@ -2924,6 +3154,12 @@ def _upstream_hint(
         return (
             "This filing exists but has no narrative text to convert, and "
             "retrying will not change that. Use the filing's raw document "
+            "(`document` / `document_url`) or choose a different filing."
+        )
+    if status == 404 and error_kind == "markdown_content_missing":
+        return (
+            "This filing exists, but its Markdown content is currently "
+            "unavailable, so do not retry now. Use the filing's raw document "
             "(`document` / `document_url`) or choose a different filing."
         )
     if status == 404 and error_kind == "history_window":
@@ -2979,7 +3215,14 @@ def _upstream_hint(
                 "an account limit and nothing was billed: retry shortly, running "
                 "at most three searches at a time." + wait
             )
-        return "Rate limited by the FinancialFilings API — wait a moment and retry." + wait
+        if error_kind == "batch_busy":
+            return (
+                "Too many concurrent batch searches are running right now. "
+                "This is not an account limit and nothing was billed: retry "
+                "shortly, or combine more filing_ids into one batch call (up "
+                "to 50 per call)." + wait
+            )
+        return "Rate limited by the FinancialFilings API - wait a moment and retry." + wait
     if status == 503 and error_kind == "search_too_slow":
         return (
             "This search is too heavy to answer in time, so retrying the same "
@@ -4616,6 +4859,24 @@ async def {{ func_name }}(
             url,
             params={k: v for k, v in query_params.items() if v is not None},
         )
+        {%- if func_name == "isins_retrieve" %}
+        if response.status_code == 404:
+            record_expected_miss(
+                404, "isin_not_found", request_id=_upstream_request_id(response)
+            )
+            looked_up = path_params.get("code", code)
+            miss = {
+                "found": False,
+                "code": looked_up,
+                "company": None,
+                "message": (
+                    f"No covered company matches ISIN {looked_up}. "
+                    "Try companies_list(search=...) by name or ticker, or use "
+                    "companies_resolve_create to resolve multiple identifiers in one call."
+                ),
+            }
+            return f"```json\\n{_json.dumps(miss, indent=2, ensure_ascii=False)}\\n```"
+        {%- endif %}
         return _format_response(response)
     except UpstreamHTTPError:
         # See #104 — must stay an error, not become a successful string result.
@@ -4702,9 +4963,24 @@ MARKDOWN_TOOL_TEMPLATE = '''
 )
 @subscription_required
 async def {{ func_name }}(
-    filing_id: int,
-    offset: int = 0,
-    limit: int = 50000,
+    filing_id: Annotated[
+        int,
+        Field(
+            description="Integer filing ID from filings_list or filings_search. Use filing_id (not id)."
+        ),
+    ],
+    offset: Annotated[
+        int,
+        Field(
+            description="Character offset to start reading from (default 0). Use offset (not start)."
+        ),
+    ] = 0,
+    limit: Annotated[
+        int,
+        Field(
+            description="Maximum characters to return per call (default 50000, max 150000). Use limit (not length or max_chars)."
+        ),
+    ] = 50000,
 ) -> str:
     """{{ description }}
 
@@ -4750,9 +5026,13 @@ async def {{ func_name }}(
         async with _api_stream_get(url, params=params) as response:
             if response.is_error:  # 4xx/5xx only — 204/206 are not failures
                 body = await response.aread()
-                _raise_upstream_text_error(
-                    response, body[:_MAX_ERROR_BODY].decode("utf-8", errors="replace")
+                body_text = body[:_MAX_ERROR_BODY].decode("utf-8", errors="replace")
+                miss = _markdown_unavailable_result(
+                    response, body_text, filing_id=filing_id
                 )
+                if miss is not None:
+                    return miss
+                _raise_upstream_text_error(response, body_text)
 
             # ⛔ BOUND THE BUFFER. Removing the old _MAX_FILING_BYTES cap with
             # the slicing it served would have taken the MEMORY guard with it:
@@ -5096,6 +5376,9 @@ X402_PAY_REWRITES = (
      "`filings_list`.",
      "Search by filing text is not available here; to find filings by metadata, "
      "use `filings_list`."),
+    (" Don't call `isins_retrieve` in a loop for multiple ISINs; use "
+     "`companies_resolve_create` to resolve up to 500 identifiers in one call.",
+     ""),
 )
 
 X402_PAY_BLOCK = '''
@@ -5937,9 +6220,24 @@ def _near_section(fids: list, near_by_fid: dict, cap: int, room: int, show: bool
 )
 @subscription_required
 async def filings_markdown_search(
-    filing_id: int,
-    query: str,
-    max_hits: int = 5,
+    filing_id: Annotated[
+        int,
+        Field(
+            description="Integer filing ID from filings_list or filings_search. Use filing_id (not id)."
+        ),
+    ],
+    query: Annotated[
+        str,
+        Field(
+            description="Single search term or short phrase (max 200 chars). Use query (not queries or q)."
+        ),
+    ],
+    max_hits: Annotated[
+        int,
+        Field(
+            description="Maximum matching snippets to return (default 5, max 10)."
+        ),
+    ] = 5,
 ) -> str:
     """Search ONE filing's processed Markdown for `query` and return ONLY the matching
     passages with their character offsets (e.g. query='going concern'). Use it INSTEAD
@@ -6035,9 +6333,13 @@ async def filings_markdown_search(
                 params={"q": cand, "max_hits": cap},
             )
             if response.is_error:  # 4xx/5xx only — 204/206 are not failures
-                _raise_upstream_text_error(
-                    response, response.text[:_MAX_ERROR_BODY]
+                body_text = response.text[:_MAX_ERROR_BODY]
+                miss = _markdown_unavailable_result(
+                    response, body_text, filing_id=filing_id
                 )
+                if miss is not None:
+                    return miss
+                _raise_upstream_text_error(response, body_text)
             payload = response.json()
             if typed_payload is None:
                 typed_payload = payload
@@ -6119,9 +6421,24 @@ async def filings_markdown_search(
 )
 @subscription_required
 async def filings_markdown_search_batch(
-    filing_ids: list[int],
-    query: str,
-    max_hits_per_filing: int = 3,
+    filing_ids: Annotated[
+        list[int],
+        Field(
+            description="Required non-empty list of integer filing IDs (up to 50), e.g. [12345, 67890]. Use filing_ids (not filing_id or ids)."
+        ),
+    ],
+    query: Annotated[
+        str,
+        Field(
+            description="Single search term or short phrase (max 200 chars). Use query (not queries or q)."
+        ),
+    ],
+    max_hits_per_filing: Annotated[
+        int,
+        Field(
+            description="Maximum matching snippets returned per filing (default 3, max 10). Use max_hits_per_filing (not max_hits)."
+        ),
+    ] = 3,
 ) -> str:
     """Search ONE query across SEVERAL filings in a single call — use this instead of
     calling filings_markdown_search once per filing when you are checking the same term
@@ -6153,7 +6470,9 @@ async def filings_markdown_search_batch(
     the exact total in the document even when only the first few are shown.
     Max 50 filings per call.
     This searches only the filings you name — it does NOT search the whole corpus, so a
-    'no match' result says nothing about filings outside your list."""
+    'no match' result says nothing about filings outside your list.
+    ARGUMENTS: `filing_ids` (non-empty list of integer filing IDs, not `filing_id`/`ids`),
+    ONE `query` string (not `queries`/`q`), and `max_hits_per_filing` (not `max_hits`)."""
     try:
         _require_auth_context()
         if not isinstance(filing_ids, list) or not filing_ids:
@@ -6230,14 +6549,15 @@ async def filings_markdown_search_batch(
             c for c in dict.fromkeys(_md_candidates(raw))
             if len(c) <= _MAX_QUERY_CHARS
         ]
-        response = await _api_post(
-            "/filings/markdown/search/",
-            json={
-                "filing_ids": ordered,
-                "queries": candidates,
-                "max_hits_per_filing": cap,
-            },
-        )
+        async with _batch_user_slot():
+            response = await _api_post(
+                "/filings/markdown/search/",
+                json={
+                    "filing_ids": ordered,
+                    "queries": candidates,
+                    "max_hits_per_filing": cap,
+                },
+            )
         if response.is_error:  # 4xx/5xx only — 204/206 are not failures
             # One request now, so there is no per-filing degradation to do and
             # nothing to protect: an upstream failure here failed the WHOLE
@@ -6333,9 +6653,23 @@ async def filings_markdown_search_batch(
         # rendering it as "0 match(es) across 50 filing(s)" is the same false
         # absence one status over.
         if ordered and not (matched or no_match or part_searched):
-            detail = "; ".join(
-                f"{f} ({r})" for f, r in (unavailable + skipped)
+            all_items = unavailable + skipped
+            detail = "; ".join(f"{f} ({r})" for f, r in all_items)
+            all_quota = (
+                bool(skipped)
+                and not unavailable
+                and all(r == "quota" for _f, r in skipped)
             )
+            if all_quota:
+                raise UpstreamHTTPError(
+                    "This is an account usage limit, not an empty result: no filing in "
+                    "this batch was searched because the account has no remaining quota "
+                    "or credit headroom. Do not call any tool that fetches "
+                    "FinancialFilings data again until the user adds credits, upgrades, "
+                    "or the allowance resets. Per filing: "
+                    + detail,
+                    error_kind="quota_exhausted",
+                )
             raise UpstreamHTTPError(
                 "No filing in this batch was searched for "
                 + _echo_query(raw)
@@ -7317,6 +7651,9 @@ async def filings_markdown_outline(
             body = response.text[:_MAX_ERROR_BODY]
             if response.status_code == 404 and _parse_upstream_json(body) is None:
                 raise _outline_unavailable(response, filing_id)
+            miss = _markdown_unavailable_result(response, body, filing_id=filing_id)
+            if miss is not None:
+                return miss
             _raise_upstream_text_error(response, body)
         try:
             payload = response.json()
@@ -7552,17 +7889,27 @@ async def _api_send_unreplayed(method: str, url: str, **kwargs: Any) -> httpx.Re
     explain. Auth and correlation are the client's request hooks, as for
     `_api_get`.
     """
-    response = await _api_client.request(method, url, **kwargs)
-    if response.status_code != 429:
-        return response
-    delay = _retry_delay(response.status_code, response.text, _retry_after_seconds(response))
-    if delay is None:
-        return response
-    logger.warning(
-        "upstream %s returned 429, retrying once after %.2fs", method, delay
-    )
-    await _retry_sleep(delay)
-    return await _api_client.request(method, url, **kwargs)
+    slept = 0.0
+    attempt = 0
+    while True:
+        response = await _api_client.request(method, url, **kwargs)
+        if response.status_code != 429:
+            return response
+        delay = _retry_delay(
+            response.status_code,
+            response.text,
+            _retry_after_seconds(response),
+            attempt=attempt,
+            remaining_budget=_RETRY_429_BUDGET - slept,
+        )
+        if delay is None:
+            return response
+        attempt += 1
+        slept += delay
+        logger.warning(
+            "upstream %s returned 429, retry %d after %.2fs", method, attempt, delay
+        )
+        await _retry_sleep(delay)
 
 
 async def _api_delete(url: str, **kwargs: Any) -> httpx.Response:
@@ -8334,6 +8681,94 @@ def _unstd_path_value(name: str, value: Any) -> Any:
     raise ValueError(f"no validator for path parameter {name!r}")
 
 
+def _unstd_facts_empty_result(
+    func_name: str,
+    response: httpx.Response,
+    body_text: str,
+    path_params: dict[str, Any],
+) -> Optional[str]:
+    """Return a non-error JSON string for expected domain-empty 404s, or None.
+
+    Only recognised domain-empty upstream payloads are downgraded to isError=False
+    (logging status="ok", has_data=False, upstream_status=404, error_kind=...).
+    Missing filing/company IDs, unknown series keys (companies_series_retrieve),
+    invalid pages, history_window, auth/quota, and 5xx stay loud UpstreamHTTPError.
+    """
+    if response.status_code != 404:
+        return None
+    payload = _parse_upstream_json(body_text) or {}
+    req_id = _upstream_request_id(response)
+    if (
+        func_name == "filings_statements"
+        and payload.get("code") == "statements_structure_unavailable"
+    ):
+        record_expected_miss(404, "statements_structure_unavailable", request_id=req_id)
+        fid = path_params.get("id")
+        return _json.dumps(
+            {
+                "available": False,
+                "filing_id": fid,
+                "code": "statements_structure_unavailable",
+                "reason": payload.get("reason") or "structure_unavailable",
+                "facts_available": bool(payload.get("facts_available", True)),
+                "methods_available": payload.get("methods_available") or [],
+                "message": (
+                    f"Statement presentation structure is unavailable for filing {fid}; "
+                    f"flat numeric facts are available via filings_facts(id={fid})."
+                ),
+            },
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+    detail = str(payload.get("detail") or "").strip()
+    if func_name == "filings_statements" and detail == "No statements for this filing.":
+        record_expected_miss(404, "no_statements", request_id=req_id)
+        return _json.dumps(
+            {
+                "available": False,
+                "filing_id": path_params.get("id"),
+                "statements": [],
+                "message": (
+                    "No extracted statements are available for this filing. "
+                    "Use filings_markdown_retrieve or filings_markdown_search to read the filing directly."
+                ),
+            },
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+    if func_name == "filings_facts" and detail == "No facts for this filing.":
+        record_expected_miss(404, "no_facts", request_id=req_id)
+        return _json.dumps(
+            {
+                "available": False,
+                "filing_id": path_params.get("id"),
+                "results": [],
+                "message": (
+                    "No extracted facts are available for this filing. "
+                    "Use filings_markdown_retrieve or filings_markdown_search to read the filing directly."
+                ),
+            },
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+    if func_name == "companies_series" and detail == "No series for this company.":
+        record_expected_miss(404, "no_series", request_id=req_id)
+        return _json.dumps(
+            {
+                "available": False,
+                "company_id": path_params.get("id"),
+                "results": [],
+                "message": (
+                    "No extracted fact series are available for this company. "
+                    "Check companies_financials_retrieve or filings_list instead."
+                ),
+            },
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+    return None
+
+
 async def _unstd_facts_get(
     func_name: str,
     path: str,
@@ -8370,7 +8805,13 @@ async def _unstd_facts_get(
             query = {**query, "page_size": min(int(query["page_size"]), _MAX_PAGE_SIZE)}
         response = await _api_get(url, params=query)
         if response.is_error:
-            _raise_upstream_text_error(response, response.text[:_MAX_ERROR_BODY])
+            body_text = response.text[:_MAX_ERROR_BODY]
+            miss = _unstd_facts_empty_result(
+                func_name, response, body_text, path_params
+            )
+            if miss is not None:
+                return miss
+            _raise_upstream_text_error(response, body_text)
         data = _scrub_response(response.json())
         if isinstance(data, dict) and isinstance(data.get("results"), list):
             record_result_count(len(data["results"]))

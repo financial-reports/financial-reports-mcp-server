@@ -298,15 +298,27 @@ async def test_upstream_400_raises_with_the_field_message(
 
 
 @pytest.mark.asyncio
-async def test_upstream_404_raises_not_a_successful_string(
+async def test_upstream_404_raises_for_missing_filing_and_returns_empty_for_no_statements(
     unstd_module, monkeypatch, fake_access_token, respx_router
 ) -> None:
+    """Domain-empty 'No statements for this filing.' returns structured non-error
+    JSON (#241); a missing filing ID still raises UpstreamHTTPError (#104)."""
+    import json as _json
+
     _auth_as(unstd_module, monkeypatch, fake_access_token)
     respx_router.get(f"{TEST_API_BASE}/filings/29735/statements/").mock(
         return_value=httpx.Response(404, json={"detail": "No statements for this filing."})
     )
+    out = await _tool(unstd_module, "filings_statements")(id=29735)
+    body = _json.loads(out)
+    assert body["available"] is False
+    assert body["statements"] == []
+
+    respx_router.get(f"{TEST_API_BASE}/filings/99999999/statements/").mock(
+        return_value=httpx.Response(404, json={"detail": "No Filing matches the given query."})
+    )
     with pytest.raises(unstd_module.UpstreamHTTPError) as ei:
-        await _tool(unstd_module, "filings_statements")(id=29735)
+        await _tool(unstd_module, "filings_statements")(id=99999999)
     assert ei.value.upstream_status == 404
 
 
