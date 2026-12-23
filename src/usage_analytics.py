@@ -675,7 +675,11 @@ def record_expected_miss(
 ) -> None:
     """Record an expected domain-empty upstream response on a non-error tool call."""
     try:
-        if isinstance(upstream_status, int) and not isinstance(upstream_status, bool):
+        if (
+            isinstance(upstream_status, int)
+            and not isinstance(upstream_status, bool)
+            and 0 <= upstream_status <= 32767
+        ):
             _tool_expected_miss.set({
                 "upstream_status": upstream_status,
                 "error_kind": str(miss_kind or "")[:64],

@@ -551,8 +551,125 @@ async def test_batch_all_quota_classified_as_quota_exhausted(
             filing_ids=[1, 2], query="revenue"
         )
     assert ei.value.error_kind == "quota_exhausted"
-    assert "account usage limit" in str(ei.value)
-    assert "Do not call any tool" in str(ei.value)
+    assert "usage_retrieve" in str(ei.value)
+    assert "Do not call any tool" not in str(ei.value)
+
+
+@pytest.mark.asyncio
+async def test_isins_retrieve_html_proxy_404_still_raises(
+    mcp_module, monkeypatch, fake_access_token, respx_router
+) -> None:
+    """Hostile-review #1: a reverse-proxy/WAF HTML 404 must NEVER be downgraded
+    into a false 'No covered company matches ISIN' non-error response."""
+    _auth_as(mcp_module, monkeypatch, fake_access_token)
+    respx_router.get(f"{TEST_API_BASE}/isins/US0378331005/").mock(
+        return_value=httpx.Response(
+            404,
+            text="<!DOCTYPE html><title>404 Not Found</title>",
+            headers={"content-type": "text/html"},
+        )
+    )
+    async with Client(mcp_module.mcp) as client:
+        res = await client.call_tool(
+            "isins_retrieve", {"code": "US0378331005"}, raise_on_error=False
+        )
+    assert res.is_error is True
+
+
+@pytest.mark.asyncio
+async def test_5xx_retry_after_cap_stays_at_2s(
+    mcp_module, monkeypatch, fake_access_token, respx_router
+) -> None:
+    """Hostile-review #4: 502/503/504 keep a 2.0s Retry-After cap (not 8.0s) so
+    slow upstream 503s never breach the 30s external ALB backend timeout."""
+    _auth_as(mcp_module, monkeypatch, fake_access_token)
+    assert mcp_module._retry_delay(503, "", "5") is None
+    assert mcp_module._retry_delay(503, "", "2") == 2.0
+    route = respx_router.get(f"{TEST_API_BASE}/companies/").mock(
+        return_value=httpx.Response(503, text="slow", headers={"Retry-After": "5"})
+    )
+    with pytest.raises(mcp_module.UpstreamHTTPError):
+        await _tool_fn(mcp_module, "companies_list")()
+    assert route.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_batch_semaphore_released_during_retry_sleep(
+    mcp_module, monkeypatch, fake_access_token, respx_router
+) -> None:
+    """Hostile-review #4: a call sleeping on a 429 retry must release its
+    per-user semaphore slot so queued sibling calls run immediately."""
+    _auth_as(mcp_module, monkeypatch, fake_access_token, token="tok-release-on-sleep")
+    monkeypatch.setattr(mcp_module, "_BATCH_USER_CONCURRENCY", 1)
+    sleep_entered = asyncio.Event()
+    sibling_done = asyncio.Event()
+
+    async def _gated_sleep(_sec: float) -> None:
+        sleep_entered.set()
+        await asyncio.wait_for(sibling_done.wait(), timeout=2.0)
+
+    monkeypatch.setattr(mcp_module, "_retry_sleep", _gated_sleep)
+    ok_body = {
+        "results": [
+            {"filing_id": 1, "query": "goodwill", "status": "no_match", "hits": [], "total_hits": 0}
+        ]
+    }
+    respx_router.post(f"{TEST_API_BASE}/filings/markdown/search/").mock(
+        side_effect=[
+            httpx.Response(
+                429,
+                json={"detail": "Too many concurrent batch searches.", "type": "batch_busy", "scope": "user"},
+                headers={"Retry-After": "2"},
+            ),
+            httpx.Response(200, json=ok_body),
+            httpx.Response(200, json=ok_body),
+        ]
+    )
+    fn = _tool_fn(mcp_module, "filings_markdown_search_batch")
+    t1 = asyncio.create_task(fn(filing_ids=[1], query="goodwill"))
+    await asyncio.wait_for(sleep_entered.wait(), timeout=2.0)
+    # If t1 held the semaphore during _retry_sleep, t2 would deadlock here.
+    out2 = await asyncio.wait_for(fn(filing_ids=[1], query="goodwill"), timeout=2.0)
+    sibling_done.set()
+    out1 = await asyncio.wait_for(t1, timeout=2.0)
+    assert "0 match(es)" in out1 and "0 match(es)" in out2
+    assert mcp_module._batch_user_gates == {}
+
+
+@pytest.mark.asyncio
+async def test_unstd_facts_method_filter_and_facts_unavailable_wording(
+    monkeypatch, fake_access_token, respx_router
+) -> None:
+    import importlib
+
+    monkeypatch.setenv("MCP_UNSTD_FACTS_TOOLS", "1")
+    import src.financial_reports_mcp as mod
+
+    mod = importlib.reload(mod)
+    _auth_as(mod, monkeypatch, fake_access_token)
+    respx_router.get(f"{TEST_API_BASE}/filings/301/statements/").mock(
+        return_value=httpx.Response(404, json={"detail": "No statements for this filing."})
+    )
+    respx_router.get(f"{TEST_API_BASE}/filings/302/statements/").mock(
+        return_value=httpx.Response(
+            404,
+            json={
+                "code": "statements_structure_unavailable",
+                "facts_available": False,
+                "methods_available": [],
+                "reason": "no_presentation_linkbase",
+            },
+        )
+    )
+    out_method = json.loads(
+        await _tool_fn(mod, "filings_statements")(id=301, method="xbrl")
+    )
+    assert "method='xbrl'" in out_method["message"]
+    out_nofacts = json.loads(
+        await _tool_fn(mod, "filings_statements")(id=302)
+    )
+    assert out_nofacts["facts_available"] is False
+    assert "filings_facts" not in out_nofacts["message"]
 
 
 def test_markdown_tools_expose_parameter_descriptions(mcp_module) -> None:
