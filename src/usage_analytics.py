@@ -654,6 +654,41 @@ def record_result_count(count: int) -> None:
         logger.debug("record_result_count skipped", exc_info=True)
 
 
+# --- expected domain-empty 404 misses (status="ok", has_data=False) ----------
+#
+# Expected domain misses (e.g. an ISIN not covered, a filing with no markdown
+# or extracted statements) return a structured non-error result (isError: false)
+# so clients do not count normal data absence as tool failures. Recording them
+# here preserves upstream_status=404, error_kind (e.g. "isin_not_found",
+# "markdown_failed"), upstream_request_id, and has_data=False on the status="ok"
+# MCPToolEvent row without inflating error rates.
+_tool_expected_miss: ContextVar[Optional[dict]] = ContextVar(
+    "_tool_expected_miss", default=None
+)
+
+
+def record_expected_miss(
+    upstream_status: int,
+    miss_kind: str,
+    *,
+    request_id: Optional[str] = None,
+) -> None:
+    """Record an expected domain-empty upstream response on a non-error tool call."""
+    try:
+        if (
+            isinstance(upstream_status, int)
+            and not isinstance(upstream_status, bool)
+            and 0 <= upstream_status <= 32767
+        ):
+            _tool_expected_miss.set({
+                "upstream_status": upstream_status,
+                "error_kind": str(miss_kind or "")[:64],
+                "request_id": str(request_id)[:128] if request_id else None,
+            })
+    except Exception:  # pragma: no cover
+        logger.debug("record_expected_miss skipped", exc_info=True)
+
+
 # --- text-tool returned entities ---------------------------------------------
 #
 # Same gap as the count above, for `returned_ids` / `result_countries`:
@@ -1208,6 +1243,7 @@ class UsageAnalyticsMiddleware(Middleware):
         started = time.monotonic()
         _tool_error.set(None)  # clear any value carried over within this context
         _tool_result_count.set(None)  # same: a stale count must not leak into this event
+        _tool_expected_miss.set(None)  # same for expected domain-miss metadata
         _tool_returned_entities.set(None)  # and the same for returned ids
         call_id_token = _call_id.set(uuid.uuid4().hex)
         await self._resolve_client_info(context)
@@ -1262,6 +1298,20 @@ class UsageAnalyticsMiddleware(Middleware):
             # The tool's own count beats inference from the payload shape.
             metrics["result_count"] = recorded_count
             metrics["has_data"] = recorded_count > 0
+        recorded_miss = _tool_expected_miss.get()
+        upstream_status = err.upstream_status
+        upstream_request_id = err.request_id or ""
+        error_kind = err.error_kind or ""
+        if kind == "tool" and status == "ok" and recorded_miss is not None:
+            if recorded_count is None:
+                metrics["result_count"] = 0
+                metrics["has_data"] = False
+            if upstream_status is None:
+                upstream_status = recorded_miss.get("upstream_status")
+            if not error_kind:
+                error_kind = recorded_miss.get("error_kind") or ""
+            if not upstream_request_id:
+                upstream_request_id = recorded_miss.get("request_id") or ""
         recorded_entities = _tool_returned_entities.get()
         if kind == "tool" and status == "ok" and recorded_entities is not None:
             metrics["returned_ids"], metrics["result_countries"] = recorded_entities
@@ -1294,18 +1344,18 @@ class UsageAnalyticsMiddleware(Middleware):
             "name": name,
             "arguments": sanitize_mcp_arguments(arguments),
             "status": status,
-            "upstream_status": err.upstream_status,
+            "upstream_status": upstream_status,
             # Whatever per-request id the upstream response carried. Today that is
             # Cloudflare's cf-ray (the monolith emits no x-request-id), which the
             # origin's nginx access log already records as ray=$http_cf_ray.
-            "upstream_request_id": err.request_id or "",
+            "upstream_request_id": upstream_request_id,
             # Our own per-call id, forwarded upstream as X-Client-Request-Id. The
             # Django ingest serializer ignores unknown keys, so sending this before
             # the web-repo column lands is safe — it is simply dropped.
             "client_request_id": _call_id.get(),
             "error_type": err.error_type or "",
             "error_detail": err.detail or "",
-            "error_kind": err.error_kind or "",
+            "error_kind": error_kind,
             "latency_ms": latency_ms,
             # Result shape — how much data came back, and whether it was empty.
             # has_data=False on a 200 (e.g. financials period_count=0, empty search)

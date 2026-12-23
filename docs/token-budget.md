@@ -7,22 +7,22 @@ Total tools registered: **26**
 | `filings_list` | 2734 | 6729 | 2365 |
 | `companies_financials_retrieve` | 5315 | 3376 | 2172 |
 | `filings_search` | 3663 | 848 | 1127 |
-| `filings_markdown_retrieve` | 3291 | 171 | 864 |
+| `filings_markdown_retrieve` | 3460 | 478 | 984 |
 | `companies_list` | 1269 | 1976 | 811 |
+| `filings_markdown_search_batch` | 2494 | 557 | 762 |
 | `companies_resolve_create` | 2727 | 87 | 702 |
 | `insider_transactions_list` | 1330 | 1310 | 659 |
-| `filings_markdown_search_batch` | 2323 | 202 | 630 |
+| `filings_markdown_search` | 2099 | 430 | 631 |
 | `major_holdings_list` | 1289 | 1072 | 590 |
-| `filings_markdown_search` | 2099 | 164 | 565 |
 | `filings_search_save` | 1111 | 815 | 480 |
 | `filings_retrieve` | 1263 | 74 | 333 |
 | `usage_retrieve` | 1182 | 33 | 303 |
 | `filings_search_new` | 775 | 154 | 231 |
 | `filings_markdown_outline` | 589 | 203 | 197 |
 | `filing_types_list` | 396 | 318 | 178 |
+| `isins_retrieve` | 607 | 77 | 170 |
 | `companies_retrieve` | 592 | 74 | 166 |
 | `isins_list` | 121 | 529 | 162 |
-| `isins_retrieve` | 465 | 77 | 135 |
 | `filings_search_saved_delete` | 260 | 100 | 90 |
 | `companies_next_annual_report_retrieve` | 235 | 74 | 76 |
 | `filing_categories_list` | 112 | 175 | 71 |
@@ -31,7 +31,7 @@ Total tools registered: **26**
 | `get_fr_industry_classification_isic` | 190 | 33 | 55 |
 | `get_fr_markdown_fetch_strategy` | 187 | 33 | 54 |
 
-**Total approx tokens for `tools/list`: 13144**
+**Total approx tokens for `tools/list`: 13497**
 
 > **Methodology**: token count is approximated as `len(chars) // 4`
 > (per-tool description + JSON-serialized parameter schema). The actual

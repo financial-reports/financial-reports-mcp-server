@@ -417,16 +417,24 @@ _NOT_FOUND = "Processed content not found for this filing."
 async def test_markdown_conversion_in_progress_is_retryable_not_missing(
     mcp_module, monkeypatch, fake_access_token, respx_router
 ) -> None:
-    # #135 review: web's ConversionInProgress 404 is retryable; "does not
-    # exist" made the model give up on a filing readable minutes later.
-    exc = await _markdown_404(
-        mcp_module, monkeypatch, fake_access_token, respx_router,
-        {"detail": _NOT_FOUND, "processing_status": "QUEUED",
-         "reason": "not_processed", "retryable": True},
-        headers={"Retry-After": "120"},
+    # #135 review + #241: web's ConversionInProgress 404 is an expected domain
+    # state; return non-error retryable guidance and record expected-miss telemetry.
+    from src import usage_analytics
+
+    usage_analytics._tool_expected_miss.set(None)
+    _auth_as(mcp_module, monkeypatch, fake_access_token)
+    respx_router.get(f"{TEST_API_BASE}/filings/1/markdown/").mock(
+        return_value=httpx.Response(
+            404,
+            json={"detail": _NOT_FOUND, "processing_status": "QUEUED",
+                  "reason": "not_processed", "retryable": True},
+            headers={"Retry-After": "120"},
+        )
     )
-    msg = str(exc)
-    assert exc.error_kind == "markdown_pending"
+    msg = await _tool(mcp_module, "filings_markdown_retrieve")(filing_id=1)
+    miss = usage_analytics._tool_expected_miss.get()
+    assert miss is not None and miss["error_kind"] == "markdown_pending"
+    assert miss["upstream_status"] == 404
     assert "does not exist" not in msg
     assert "Retry after 120 seconds" in msg
 
@@ -440,12 +448,20 @@ async def test_markdown_conversion_in_progress_is_retryable_not_missing(
 async def test_markdown_404_without_text_says_do_not_retry(
     mcp_module, monkeypatch, fake_access_token, respx_router, reason, retryable, kind
 ) -> None:
-    exc = await _markdown_404(
-        mcp_module, monkeypatch, fake_access_token, respx_router,
-        {"detail": _NOT_FOUND, "reason": reason, "retryable": retryable},
+    from src import usage_analytics
+
+    usage_analytics._tool_expected_miss.set(None)
+    _auth_as(mcp_module, monkeypatch, fake_access_token)
+    respx_router.get(f"{TEST_API_BASE}/filings/1/markdown/").mock(
+        return_value=httpx.Response(
+            404,
+            json={"detail": _NOT_FOUND, "reason": reason, "retryable": retryable},
+        )
     )
-    msg = str(exc)
-    assert exc.error_kind == kind
+    msg = await _tool(mcp_module, "filings_markdown_retrieve")(filing_id=1)
+    miss = usage_analytics._tool_expected_miss.get()
+    assert miss is not None and miss["error_kind"] == kind
+    assert miss["upstream_status"] == 404
     assert "raw document" in msg and "does not exist upstream" not in msg
     if kind == "markdown_not_scheduled":
         # not "never": the filing may be scheduled later (#135 review round 3)

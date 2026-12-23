@@ -1001,13 +1001,12 @@ async def test_some_spellings_searched_and_some_not_is_NOT_an_absence(
 
 
 @pytest.mark.asyncio
-async def test_a_burst_429_is_retried_once_then_raises(
+async def test_a_burst_429_is_retried_within_budget_then_raises(
     mcp_module, monkeypatch, fake_access_token, respx_router
 ):
-    """Replaces `test_a_burst_429_still_degrades_per_filing`, whose subject is gone:
-    with ONE request there is no per-filing degradation to do, so a burst limit is
-    a whole-call fact. It must still be treated as the TRANSIENT thing it is --
-    retried once by `_api_post` -- and then raise rather than render as an empty
+    """With ONE request there is no per-filing degradation to do, so a burst limit
+    is a whole-call fact. It is retried up to _RETRY_429_MAX_RETRIES (2) times by
+    `_api_post`, and if still 429 it raises rather than rendering as an empty
     result. The body is not a JSON type prefix, so `_classify_upstream_429` routes
     it to `rate_limited`, which is the retryable class."""
     _auth_as(mcp_module, monkeypatch, fake_access_token)
@@ -1021,7 +1020,7 @@ async def test_a_burst_429_is_retried_once_then_raises(
             filing_ids=[1, 2], query="revenue"
         )
     assert exc.value.upstream_status == 429
-    assert route.call_count == 2, "a burst 429 should be retried exactly once"
+    assert route.call_count == 3, "a burst 429 should be retried twice (3 attempts total)"
 
 
 @pytest.mark.asyncio

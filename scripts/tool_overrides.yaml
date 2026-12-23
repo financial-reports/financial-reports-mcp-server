@@ -223,9 +223,11 @@ filings_markdown_retrieve:
     available (it may still be processing, or may never get any) — if the
     user asked for THAT filing (e.g. the latest), say so rather than silently
     answering from an older one. If the field is null or absent, that means
-    unknown — call this tool anyway; a not-found error
-    means no Markdown is available for that filing (do not promise it will
-    appear), while any other error is about access or availability.
+    unknown - call this tool anyway; when Markdown is unavailable for an
+    existing filing, the tool returns a structured status explaining whether
+    conversion is still pending (retry later), failed, unscheduled, or has no
+    narrative text (do not promise it will appear unless the status is
+    pending), while a missing filing ID or access refusal returns an error.
   examples:
     - user_says: "Show me Apple's 10-K risk factors"
       parameters: "filing_id=<id>, offset=0, limit=50000"
@@ -266,11 +268,13 @@ line_item_definitions_list:
 
 isins_retrieve:
   when_to_use: >
-    Use to resolve an ISIN (12-character code like US0378331005) to a
-    company. Fastest path when the user provides an ISIN directly.
+    Use to resolve a single ISIN (12-character code like US0378331005) to a
+    company. Fastest path when the user provides one ISIN directly.
   when_not_to_use: >
-    Don't use for name or ticker lookups — use `companies_list` with
-    the `search` parameter instead.
+    Don't use for name or ticker lookups - use `companies_list` with
+    the `search` parameter instead. Don't call `isins_retrieve` in a loop
+    for multiple ISINs; use `companies_resolve_create` to resolve up to
+    500 identifiers in one call.
   examples:
     - user_says: "Look up US0378331005"
       parameters: "code='US0378331005'"
