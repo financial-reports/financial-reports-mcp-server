@@ -577,6 +577,48 @@ async def test_isins_retrieve_html_proxy_404_still_raises(
 
 
 @pytest.mark.asyncio
+async def test_isins_retrieve_generic_drf_not_found_stays_error(
+    mcp_module, monkeypatch, fake_access_token, respx_router
+) -> None:
+    """SPECHT r1: generic DRF {'detail': 'Not found.'} (e.g. missing route) must
+    stay isError=True; only DRF's ISIN-specific detail downgrades to found: false."""
+    _auth_as(mcp_module, monkeypatch, fake_access_token)
+    respx_router.get(f"{TEST_API_BASE}/isins/US0378331005/").mock(
+        return_value=httpx.Response(404, json={"detail": "Not found."})
+    )
+    async with Client(mcp_module.mcp) as client:
+        res = await client.call_tool(
+            "isins_retrieve", {"code": "US0378331005"}, raise_on_error=False
+        )
+    assert res.is_error is True
+
+
+@pytest.mark.asyncio
+async def test_http_402_redacts_opaque_tokens_and_preserves_complete_billing_url(
+    mcp_module, monkeypatch, fake_access_token, respx_router
+) -> None:
+    """SPECHT r1: opaque tokens in 402 prose must be redacted before truncation,
+    and a long message must never slice dashboard_url in half."""
+    _auth_as(mcp_module, monkeypatch, fake_access_token)
+    dash = "https://financialfilings.com/accounts/api-dashboard/"
+    secret = "cusSecretToken1234567890abcd"
+    long_msg = f"Billing failure for {secret}: " + ("payment overdue " * 40)
+    respx_router.get(f"{TEST_API_BASE}/companies/").mock(
+        return_value=httpx.Response(
+            402,
+            json={"detail": long_msg, "dashboard_url": dash},
+        )
+    )
+    with pytest.raises(mcp_module.UpstreamHTTPError) as ei:
+        await _tool_fn(mcp_module, "companies_list")()
+    msg = str(ei.value)
+    assert secret not in msg
+    assert "<redacted-token>" in msg
+    assert dash in msg
+    assert ei.value.error_kind == "payment_required"
+
+
+@pytest.mark.asyncio
 async def test_5xx_retry_after_cap_stays_at_2s(
     mcp_module, monkeypatch, fake_access_token, respx_router
 ) -> None:

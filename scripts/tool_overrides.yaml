@@ -223,9 +223,11 @@ filings_markdown_retrieve:
     available (it may still be processing, or may never get any) — if the
     user asked for THAT filing (e.g. the latest), say so rather than silently
     answering from an older one. If the field is null or absent, that means
-    unknown — call this tool anyway; a not-found error
-    means no Markdown is available for that filing (do not promise it will
-    appear), while any other error is about access or availability.
+    unknown - call this tool anyway; when Markdown is unavailable for an
+    existing filing, the tool returns a structured status explaining whether
+    conversion is still pending (retry later), failed, unscheduled, or has no
+    narrative text (do not promise it will appear unless the status is
+    pending), while a missing filing ID or access refusal returns an error.
   examples:
     - user_says: "Show me Apple's 10-K risk factors"
       parameters: "filing_id=<id>, offset=0, limit=50000"

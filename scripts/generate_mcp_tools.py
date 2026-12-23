@@ -2943,20 +2943,46 @@ def _history_window_copy(body_text: str) -> str:
 
 
 def _upstream_402_copy(body_text: str) -> str:
-    """Billing remediation copy for an HTTP 402 Payment Required response."""
+    """Billing remediation copy for an HTTP 402 Payment Required response.
+
+    Budgets complete `https://` billing links FIRST so a long message never
+    cuts a clickable link in half, and applies `_redact_opaque` to prose
+    before truncating so credential-shaped substrings cannot leak (SPECHT r1).
+    """
     payload = _parse_upstream_json(body_text)
     if payload is None:
         return ""
-    parts = [
+    urls = []
+    for url_key in ("dashboard_url", "upgrade_url", "payg_url"):
+        u = payload.get(url_key)
+        if isinstance(u, str):
+            u = u.strip()
+            if u.startswith("https://") and u not in urls:
+                urls.append(u)
+    raw_parts = [
         payload.get("message") or payload.get("detail"),
         payload.get("resolution"),
     ]
-    text = " ".join(p.strip() for p in parts if isinstance(p, str) and p.strip())
-    for url_key in ("dashboard_url", "upgrade_url", "payg_url"):
-        u = payload.get(url_key)
-        if isinstance(u, str) and u.startswith("https://") and u not in text:
-            text = f"{text} {u}".strip()
-    return sanitize_error_detail(text, max_len=_MAX_UPSTREAM_COPY) if text else ""
+    prose = _redact_opaque(
+        " ".join(" ".join(p.split()) for p in raw_parts if isinstance(p, str) and p.strip())
+    )
+    tail_urls = [u for u in urls if u not in prose]
+    kept_urls: list[str] = []
+    url_len = 0
+    for u in tail_urls:
+        needed = len(u) + (1 if kept_urls else 0)
+        if url_len + needed <= _MAX_UPSTREAM_COPY:
+            kept_urls.append(u)
+            url_len += needed
+    url_suffix = " ".join(kept_urls)
+    if prose:
+        budget = _MAX_UPSTREAM_COPY - (len(url_suffix) + 1 if url_suffix else 0)
+        if budget <= 0:
+            prose = ""
+        elif len(prose) > budget:
+            prose = prose[: max(0, budget - 3)].rstrip() + "..." if budget > 3 else ""
+    combined = " ".join(p for p in (prose, url_suffix) if p)
+    return sanitize_error_detail(combined, max_len=_MAX_UPSTREAM_COPY) if combined else ""
 
 
 def _upstream_copy(status: int, body_text: str) -> str:
@@ -4900,7 +4926,7 @@ async def {{ func_name }}(
             if (
                 isinstance(_isin_payload, dict)
                 and not isinstance(_isin_payload.get("history_window"), dict)
-                and _isin_detail in ("No ISIN matches the given query.", "Not found.")
+                and _isin_detail == "No ISIN matches the given query."
             ):
                 record_expected_miss(
                     404, "isin_not_found", request_id=_upstream_request_id(response)
