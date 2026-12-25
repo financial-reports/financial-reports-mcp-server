@@ -312,6 +312,7 @@ from mcp.types import Icon, ToolAnnotations
 from pydantic import Field, StrictInt
 from starlette.middleware.base import BaseHTTPMiddleware
 
+from src.sentry_setup import init_sentry as _init_sentry
 from src.session_id import McpSessionIdMiddleware
 from src.token_basic_auth import TokenBasicAuthClientIdMiddleware
 from src.usage_analytics import (
@@ -702,6 +703,9 @@ SUPPORTED_MCP_PROTOCOL_VERSIONS = frozenset(
 DEFAULT_MCP_PROTOCOL_VERSION = "2025-11-25"
 
 MCP_VERSION = os.environ.get("MCP_VERSION", "dev")
+
+# Optional GlitchTip / Sentry error tracking (inert unless SENTRY_DSN is set).
+_init_sentry(release=MCP_VERSION)
 
 # Google Search Console site-verification token. Set on the Cloud Run service as
 # `GOOGLE_SITE_VERIFICATION` (the bare content value Search Console gives you).

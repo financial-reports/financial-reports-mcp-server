@@ -40,6 +40,9 @@ redis>=5.0,<8
 PyYAML>=6.0
 Jinja2>=3.1
 
+# Optional GlitchTip / Sentry error tracking (inert unless SENTRY_DSN is set)
+sentry-sdk>=2.20.0,<3
+
 # SDK to FinancialReports backend.
 # This pin is auto-bumped by the `Generate and Publish SDKs` workflow in the
 # financial-reports/web repo (.github/workflows/generate_sdks.yml on master)
