@@ -143,37 +143,8 @@ _PRUNED_EXCLUDE = {
     # generic tool template would fail on every call.
     "agent_key_claim",
     "filings_document_retrieve",
-    # Added with the 2026-10-30 refresh (#154). Three corporate-actions /
-    # segment endpoints, all three **40 credits per request** — joint most
-    # expensive we have, level with companies_financials_retrieve — and all
-    # three carrying "Experimental: the response may change without an API
-    # version bump" in their own descriptions.
-    #
-    # The decisive argument is an ASYMMETRY, not the cost: withholding a tool
-    # is cheap to reverse, shipping one is not. Clients build on what the
-    # default surface shows them, so putting an endpoint that may change shape
-    # without a version bump into the curated set exports that instability to
-    # every client — and `quota_exhausted` is already ~90% of all upstream
-    # errors on this surface, so a 40-credit call a model has no reason to
-    # prefer lands on the sorest spot we have. Each also has its own reason:
-    #
-    #   companies_segments_retrieve — coverage is only where segment notes are
-    #     XBRL-tagged (US, JP, KR, CL, IN and a few European filers), so on most
-    #     of the corpus it returns nothing and teaches the model to distrust it.
-    #   companies_splits_retrieve — an ADJUSTMENT PRIMITIVE rather than an
-    #     answer. companies_dividends_retrieve already returns `split_adjusted`
-    #     computed from exactly these splits, so a model wanting adjusted
-    #     amounts gets them without this call. Same "spend context to re-fetch
-    #     what another call already returns" ground as companies_merges_retrieve.
-    #   companies_dividends_retrieve — the genuinely arguable one, and excluded
-    #     on the experimental ground ALONE. It is real new capability with no
-    #     inline equivalent on the Company object, and dividend questions are
-    #     ordinary in this domain. It is a "not yet", not a "never".
-    #
-    # ⇒ REVISIT TRIGGER, all three: when the endpoint drops "Experimental" from
-    # its description. `MCP_FULL_SURFACE=1` emits all three today, so nothing is
-    # lost for a caller who asks for them deliberately.
-    "companies_segments_retrieve",
+    # Keep the experimental corporate actions on the full surface only.
+    # Segments have dedicated guidance on coverage, access and cost.
     "companies_splits_retrieve",
     "companies_dividends_retrieve",
     # Added with the 2026-11-04 refresh, after financial-reports/web#8991 (G6)
@@ -1687,7 +1658,7 @@ mcp = FastMCP(
         "queries, up to 5 (zh/ja/ko too if no country filter; "
         "group_by=\\"company\\" for companies) → filings_markdown_search on "
         "hits. One known filing: "
-        "filings_markdown_search; line items: companies_financials_retrieve.\\n"
+        "filings_markdown_search; line items: companies_financials_retrieve; segments: companies_segments_retrieve.\\n"
         "2. Company named → resolve it first: companies_list "
         "(name/ticker) or isins_retrieve (ISIN) → use the returned internal "
         "integer id for per-company tools (NOT the ticker or ISIN itself).\\n"
@@ -4342,7 +4313,7 @@ _LANDING_HTML = """<!DOCTYPE html>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>FinancialFilings MCP — Public-company filings in Claude, ChatGPT and Microsoft 365 Copilot</title>
-    <meta name="description" content="The official MCP (Model Context Protocol) connector for FinancialFilings. Direct access from Claude, Claude Code, ChatGPT, Microsoft 365 Copilot and any MCP-compatible client to regulatory filings, financial data, and corporate information from listed companies worldwide. 26 tools across 7 domains. Free for any FinancialFilings account.">
+    <meta name="description" content="The official MCP (Model Context Protocol) connector for FinancialFilings. Direct access from Claude, Claude Code, ChatGPT, Microsoft 365 Copilot and any MCP-compatible client to regulatory filings, financial data, and corporate information from listed companies worldwide. 27 tools across 7 domains. Free for any FinancialFilings account.">
     <meta name="robots" content="index, follow">
     __GOOGLE_SITE_VERIFICATION_META__
     <link rel="canonical" href="__MCP_BASE_URL__/">
@@ -4643,7 +4614,7 @@ _LANDING_HTML = """<!DOCTYPE html>
 
         <section class="stats">
             <div class="container stats__inner">
-                <div class="stat"><span class="stat__num">26</span><span class="stat__label">MCP tools</span></div>
+                <div class="stat"><span class="stat__num">27</span><span class="stat__label">MCP tools</span></div>
                 <div class="stat"><span class="stat__num">7</span><span class="stat__label">Tool domains</span></div>
                 <div class="stat"><span class="stat__num">Free</span><span class="stat__label">For any FinancialFilings account</span></div>
                 <div class="stat"><span class="stat__num">OAuth&nbsp;2.0</span><span class="stat__label">PKCE · DCR</span></div>
@@ -4659,7 +4630,7 @@ _LANDING_HTML = """<!DOCTYPE html>
                     <code id="mcp-url">__MCP_BASE_URL__/mcp</code>
                     <button class="btn btn--secondary" type="button" onclick="copyUrl()" id="copy-btn">Copy</button>
                 </div>
-                <p class="meta">Streamable HTTP · OAuth 2.0 · 26 tools</p>
+                <p class="meta">Streamable HTTP · OAuth 2.0 · 27 tools</p>
             </div>
         </section>
 
@@ -4670,7 +4641,7 @@ _LANDING_HTML = """<!DOCTYPE html>
                 <ol class="steps">
                     <li>Create a free account at <a href="__SIGNUP_URL__">financialfilings.com</a> if you don't have one yet — no paid plan required for MCP access.</li>
                     <li>In your MCP client (Claude, ChatGPT, Cursor, etc.), add a custom connector with the URL <code>__MCP_BASE_URL__/mcp</code>.</li>
-                    <li>Sign in via OAuth when prompted. The 26 tools become available immediately, no reconnection needed.</li>
+                    <li>Sign in via OAuth when prompted. The 27 tools become available immediately, no reconnection needed.</li>
                 </ol>
                 <a href="__LANDING_URL__" class="btn btn--secondary">Full setup guide →</a>
             </div>
@@ -4679,13 +4650,13 @@ _LANDING_HTML = """<!DOCTYPE html>
         <section class="section">
             <div class="container">
                 <p class="eyebrow">04 / Tools</p>
-                <h2>26 tools across 7 domains</h2>
+                <h2>27 tools across 7 domains</h2>
                 <p>A curated, read-only slice of the FinancialFilings REST API — the most useful endpoints exposed as LLM-callable tools, regenerated automatically from the OpenAPI schema.</p>
                 <div class="tools">
                     <div class="tool">
-                        <p class="tool__count">05 tools</p>
+                        <p class="tool__count">06 tools</p>
                         <p class="tool__name">Companies</p>
-                        <p class="tool__desc">Search, details, standardised financials, batch identifier resolution, next annual report date</p>
+                        <p class="tool__desc">Search, details, standardised financials, business and geographic segments, batch identifier resolution, next annual report date</p>
                     </div>
                     <div class="tool">
                         <p class="tool__count">07 tools</p>

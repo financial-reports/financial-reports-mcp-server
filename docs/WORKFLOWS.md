@@ -40,7 +40,7 @@ at or near 1.00 on its case where the same model without it scores near 0. See
 
 ## Tool decision table
 
-**Check what you actually have before following a sequence below.** The hosted server exposes a curated **26** tools by default — 15 schema-derived, the 3 `get_fr_*` guide tools, and the 8 hand-written tools (`filings_search`, `filings_markdown_search`, `filings_markdown_search_batch`, `filings_markdown_outline`, `filings_search_save`, `filings_search_new`, `filings_search_saved_list`, `filings_search_saved_delete`) — plus 3 prompts (`summarize_recent_filings`, `compare_financials_yoy`, `find_filing_section`). The rest require `MCP_FULL_SURFACE=1` on the server, so on the hosted connector they are **not in your `tools/list` and calling them will fail**.
+**Check what you actually have before following a sequence below.** The hosted server exposes a curated **27** tools by default — 16 schema-derived, the 3 `get_fr_*` guide tools, and the 8 hand-written tools (`filings_search`, `filings_markdown_search`, `filings_markdown_search_batch`, `filings_markdown_outline`, `filings_search_save`, `filings_search_new`, `filings_search_saved_list`, `filings_search_saved_delete`) — plus 3 prompts (`summarize_recent_filings`, `compare_financials_yoy`, `find_filing_section`). The rest require `MCP_FULL_SURFACE=1` on the server, so on the hosted connector they are **not in your `tools/list` and calling them will fail**.
 
 Rows marked **†** need `MCP_FULL_SURFACE=1`. If you hit one on the default surface, say so plainly rather than substituting a tool that answers a different question.
 
@@ -54,6 +54,7 @@ Rows marked **†** need `MCP_FULL_SURFACE=1`. If you hit one on the default sur
 | Get filings | `filings_list` → `filings_retrieve` → `filings_markdown_retrieve` for content |
 | Search inside a large filing | `filings_markdown_search` (don't fetch 10 MB to find one section); `filings_markdown_search_batch` for one query across a set you already hold |
 | Read one section of a long filing | `filings_markdown_outline` (its headings with offsets) → `filings_markdown_retrieve` at the section's offset, instead of paging from the start; few or no headings → `filings_markdown_search` |
+| Get a segment breakdown | `companies_list` → `companies_segments_retrieve` with the company id |
 | Get financials | `companies_financials_retrieve` (annual or quarterly, normalized line items) |
 | Predict next report | `companies_next_annual_report_retrieve` |
 | Understand filing types / ISIC / fetch strategy | `get_fr_filing_type_taxonomy`, `get_fr_industry_classification_isic`, `get_fr_markdown_fetch_strategy` |
@@ -67,6 +68,17 @@ Rows marked **†** need `MCP_FULL_SURFACE=1`. If you hit one on the default sur
 Note on ISIC: the hierarchy tools are NOT exposed on this surface, and there is no `isic_class` param or field — filter with `companies_list?sub_industry=<4-digit class code>` — and `get_fr_industry_classification_isic` is on the default surface, so you can still resolve a class code without the hierarchy tools.
 
 ## Workflows
+
+### Revenue by segment
+
+Call `companies_segments_retrieve(id=<company_id>, axis="business", metric="revenue", period="FY")`.
+Use `axis="geographic"` for regions. Omit `period` for assets, which are balances.
+This experimental tool costs 40 credits per request.
+Read decimal strings exactly and cite each value's currency, dates and `source_filing`.
+Use the latest disclosure per metric and period by default. Segment sales can
+include intersegment transactions and geographic areas may overlap. For missing
+coverage, find the annual filing with `filings_list` and search its segment note
+with `filings_markdown_search`. An empty result gives no evidence of zero sales.
 
 ### 1. Look up a company
 
