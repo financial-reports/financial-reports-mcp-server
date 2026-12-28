@@ -28,6 +28,8 @@ Returns (Company): the CompanyMinimal fields plus `description`, `homepage_link`
 
 Use the company `id` with `axis="business"` or `axis="geographic"`. For annual revenue use `metric="revenue", period="FY"`. For assets omit `period`. Cite the currency, period and `source_filing` of each value. Segment sales can include intersegment transactions. An empty list means no matching coverage.
 
+Use `as_of="2025-12-31"` for filings released through that UTC date. The default selects the latest filing per period and metric. Add `include="vintages"` for each disclosure and its `revision_status`. Cite `page_number` when available. Repeat the filters with `offset=next_offset` until null. Each call costs 40 credits.
+
 ### `companies_financials_retrieve`
 Normalized financial line items. **outputSchema-advertised**: Claude can render structured cards.
 

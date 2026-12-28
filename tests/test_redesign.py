@@ -361,3 +361,52 @@ async def test_segments_forwarding(mcp_module, monkeypatch, fake_access_token, r
     calls = len(route.calls)
     await tool.fn(id=123, offset=-1)
     assert len(route.calls) == calls
+
+
+@pytest.mark.asyncio
+async def test_segment_vintages_keep_the_cutoff_and_distinct_filings_across_pages(
+    mcp_module, monkeypatch, fake_access_token, respx_router
+):
+    import json
+
+    import httpx
+    from fastmcp import Client
+
+    from .conftest import TEST_API_BASE, TEST_CLIENT_ID
+
+    name = "companies_segments_retrieve"
+    token = fake_access_token(client_id=TEST_CLIENT_ID)
+    monkeypatch.setattr(mcp_module, "get_access_token", lambda: token)
+    values = [
+        {
+            "period_end": "2022-12-31",
+            "metric": "revenue",
+            "value": "123.45" if i == 0 else "124.00",
+            "source_filing": {"id": 100 + i},
+            "page_number": None if i == 0 else 12,
+            "revision_status": "original" if not i else "restated_or_recast" if i == 1 else "repeated",
+            "locator_uid": f"xbrl:{100 + i}:2:7",
+        }
+        for i in range(41)
+    ]
+    route = respx_router.get(f"{TEST_API_BASE}/companies/123/segments/").mock(
+        return_value=httpx.Response(200, json={"segments": [{"name": "Diagnostics", "values": values}]})
+    )
+    filters = {"as_of": "2025-01-01T10:00:00+02:00", "include": "vintages", "period": "FY"}
+    async with Client(mcp_module.mcp) as client:
+        tool = next(t for t in await client.list_tools() if t.name == name)
+        assert "as_of" in tool.description and "revision_status" in tool.description
+        invalid = await client.call_tool(
+            name, {"id": 123, "include": "vintages,vintages"}, raise_on_error=False
+        )
+        assert invalid.is_error and not route.called
+        seen = []
+        for offset, expected_next in [(0, 40), (40, None)]:
+            reply = await client.call_tool(name, {"id": 123, "offset": offset, **filters})
+            assert dict(route.calls.last.request.url.params) == filters
+            page = json.loads(reply.content[0].text.splitlines()[1])
+            assert page["next_offset"] == expected_next
+            seen.extend(page["segments"][0]["values"])
+        assert seen == values
+        await client.call_tool(name, {"id": 123, "as_of": "2025-01-01"})
+        assert dict(route.calls.last.request.url.params) == {"as_of": "2025-01-01"}

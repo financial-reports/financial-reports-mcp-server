@@ -10111,7 +10111,9 @@ def extract_query_params(operation: dict) -> list:
         schema_enum = param_schema.get("enum")
         # A member vocabulary is not a value vocabulary: pass enum=None so the
         # type stays `str`, and validate each member at call time instead.
-        csv_enum = list(schema_enum) if (name in _CSV_ENUM_PARAMS and schema_enum) else None
+        # A single choice such as segments' "vintages" is a scalar. Only
+        # multi-member vocabularies such as financials can form combinations.
+        csv_enum = list(schema_enum) if name in _CSV_ENUM_PARAMS and len(schema_enum or ()) > 1 else None
         py_type, default_val = get_python_type(
             param_schema.get("type"),
             param_schema.get("format"),
