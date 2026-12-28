@@ -1658,7 +1658,7 @@ mcp = FastMCP(
         "queries, up to 5 (zh/ja/ko too if no country filter; "
         "group_by=\\"company\\" for companies) → filings_markdown_search on "
         "hits. One known filing: "
-        "filings_markdown_search; line items: companies_financials_retrieve; segments: companies_segments_retrieve.\\n"
+        "filings_markdown_search; line items: companies_financials_retrieve.\\n"
         "2. Company named → resolve it first: companies_list "
         "(name/ticker) or isins_retrieve (ISIN) → use the returned internal "
         "integer id for per-company tools (NOT the ticker or ISIN itself).\\n"
