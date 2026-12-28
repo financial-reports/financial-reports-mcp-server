@@ -78,7 +78,9 @@ companies_retrieve:
 companies_segments_retrieve:
   when_to_use: >
     Use for business segments or geographic revenue, operating profit and
-    assets. Experimental, 40 credits. Get id from companies_list.
+    assets. Experimental, 40 credits per call. Get id from companies_list.
+    Newest periods first. For more, repeat with offset=next_offset until null.
+    A period can span pages.
     Cite each value's source_filing, period and currency. Segment revenue may
     include intersegment sales and geographies can overlap. Do not sum to
     consolidated totals. Omit period for assets. Coverage depends on XBRL

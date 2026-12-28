@@ -329,10 +329,35 @@ async def test_segments_forwarding(mcp_module, monkeypatch, fake_access_token, r
     assert tool.annotations.readOnlyHint
     assert "40 credits" in tool.description and "intersegment" in tool.description
     route = respx_router.get(f"{TEST_API_BASE}/companies/123/segments/").mock(
-        return_value=httpx.Response(200, json={"segments": [{"name": "Diagnostics"}]})
+        return_value=httpx.Response(200, json={"segments": [{"name": "Diagnostics", "values": [{"value": "1.02"}]}]})
     )
     result = await tool.fn(id=123, axis="business", metric="revenue", period="FY")
     assert "Diagnostics" in result
     assert dict(route.calls.last.request.url.params) == {
         "axis": "business", "metric": "revenue", "period": "FY"
     }
+
+    import json
+    groups = [{"name": name, "values": [
+        {"period_end": f"{year}-12-31", "value": str(year), "source_filing": {"id": year},
+         "label": "年" * 300} for year in range(1980, 2026)]} for name in ("North", "South")]
+    route.mock(return_value=httpx.Response(200, json={"segments": groups, "company_id": 123}))
+    seen = []
+    offset = 0
+    while offset is not None:
+        result = await tool.fn(id=123, offset=offset)
+        assert "offset" not in route.calls.last.request.url.params
+        assert len(result.encode()) <= 24012
+        page = json.loads(result.splitlines()[1])
+        assert page["company_id"] == 123 and page["total_values"] == 92
+        for group in page["segments"]:
+            for val in group["values"]:
+                assert val["value"] == str(val["source_filing"]["id"])
+                seen.append((group["name"], val["value"]))
+        offset = page["next_offset"]
+        assert offset is None or offset == len(seen) > 0
+    assert seen[0] == ("North", "2025")
+    assert len(set(seen)) == len(seen) == 92
+    calls = len(route.calls)
+    await tool.fn(id=123, offset=-1)
+    assert len(route.calls) == calls

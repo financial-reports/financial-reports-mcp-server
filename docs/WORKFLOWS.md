@@ -73,7 +73,10 @@ Note on ISIC: the hierarchy tools are NOT exposed on this surface, and there is 
 
 Call `companies_segments_retrieve(id=<company_id>, axis="business", metric="revenue", period="FY")`.
 Use `axis="geographic"` for regions. Omit `period` for assets, which are balances.
-This experimental tool costs 40 credits per request.
+This experimental tool costs 40 credits per request, including each continuation.
+Results start with the newest periods and include at most 40 values per call.
+Repeat the same filters with `offset` set to `next_offset` until it is null.
+A period or segment can span pages. Each request fetches current data again.
 Read decimal strings exactly and cite each value's currency, dates and `source_filing`.
 Use the latest disclosure per metric and period by default. Segment sales can
 include intersegment transactions and geographic areas may overlap. For missing

@@ -3483,7 +3483,35 @@ def _scrub_response(obj):
     return obj
 
 
-def _format_response(response: httpx.Response) -> str:
+def _segment_page(data: dict, offset: int) -> str:
+    """Page complete observations locally. Show the newest period across all segments first."""
+    groups = data.get("segments", [])
+    entries = [(i, v) for i, group in enumerate(groups) for v in group["values"]]
+    entries.sort(key=lambda pair: pair[1].get("period_end") or "", reverse=True)
+    total = len(entries)
+    page = {**data, "segments": [], "total_values": total, "next_offset": None}
+    selected = {}
+    def compact():
+        return _json.dumps(page, separators=(",", ":"), ensure_ascii=False)
+
+    result = compact()
+    for pos in range(offset, min(offset + 40, total)):
+        i, value = entries[pos]
+        if i not in selected:
+            selected[i] = {**groups[i], "values": []}
+            page["segments"].append(selected[i])
+        selected[i]["values"].append(value)
+        page["next_offset"] = pos + 1 if pos + 1 < total else None
+        candidate = compact()
+        if len(candidate.encode("utf-8")) > 24000:
+            if pos == offset:
+                raise ValueError("A single segment value exceeds the response limit. Use the REST endpoint.")
+            break
+        result = candidate
+    return result
+
+
+def _format_response(response: httpx.Response, *, segment_offset: int | None = None) -> str:
     """Format an httpx.Response as a JSON code block for the LLM.
 
     Sync — no I/O happens here, the response body is already buffered by httpx.
@@ -3491,6 +3519,9 @@ def _format_response(response: httpx.Response) -> str:
     try:
         response.raise_for_status()
         data = _scrub_response(response.json())
+        if segment_offset is not None:
+            page = _segment_page(data, segment_offset)
+            return f"```json\\n{page}\\n```"
         return f"```json\\n{_json.dumps(data, indent=2, ensure_ascii=False)}\\n```"
     except httpx.HTTPStatusError as exc:
         # Text tools are ~9 of 15 and used to return the raw upstream body here,
@@ -4844,10 +4875,17 @@ async def {{ func_name }}(
     {%- for param in params %}
     {{ param.name }}: {{ param.py_type }}{{ param.default_val }},
     {%- endfor %}
+    {%- if func_name == "companies_segments_retrieve" %}
+    offset: int = 0,
+    {%- endif %}
 ) -> str:
     """{{ description }}"""
     try:
         _require_auth_context()
+        {%- if func_name == "companies_segments_retrieve" %}
+        if offset < 0:
+            raise ToolInputError("offset must be non-negative")
+        {%- endif %}
         query_params: dict[str, Any] = {
             {%- for param in params if param.is_query %}
             "{{ param.original_name }}": {{ param.name }},
@@ -4923,7 +4961,11 @@ async def {{ func_name }}(
                 }
                 return f"```json\\n{_json.dumps(miss, indent=2, ensure_ascii=False)}\\n```"
         {%- endif %}
+        {%- if func_name == "companies_segments_retrieve" %}
+        return _format_response(response, segment_offset=offset)
+        {%- else %}
         return _format_response(response)
+        {%- endif %}
     except UpstreamHTTPError:
         # See #104 — must stay an error, not become a successful string result.
         raise
