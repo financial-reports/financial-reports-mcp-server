@@ -78,10 +78,21 @@ Results start with the newest periods and include at most 40 values per call.
 Repeat the same filters with `offset` set to `next_offset` until it is null.
 A period or segment can span pages. Each request fetches current data again.
 Read decimal strings exactly and cite each value's currency, dates and `source_filing`.
-Use the latest disclosure per metric and period by default. Segment sales can
+By default each metric and period uses the latest eligible filing. Segment sales can
 include intersegment transactions and geographic areas may overlap. For missing
 coverage, find the annual filing with `filings_list` and search its segment note
 with `filings_markdown_search`. An empty result gives no evidence of zero sales.
+
+To compare annual disclosures available at a historical cutoff, call
+`companies_segments_retrieve(id=<company_id>, axis="business", metric="revenue", period="FY", as_of="2025-12-31", include="vintages")`.
+The cutoff applies to filing releases through the end of that UTC day. An ISO
+timestamp with an explicit offset also works. Omit `include` to see just the
+latest figures known at the cutoff. Omit `as_of` to include later releases.
+
+Within each segment, period and metric, vintages start with the earliest
+disclosure. Compare `source_filing`, `revision_status` and the disclosed path
+on each value. A `restated_or_recast` change alone cannot establish a formal
+restatement. Cite `page_number` when present. A null page means the page is unavailable. Keep both filters unchanged when paging.
 
 ### 1. Look up a company
 

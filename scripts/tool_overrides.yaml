@@ -79,8 +79,12 @@ companies_segments_retrieve:
   when_to_use: >
     Use for business segments or geographic revenue, operating profit and
     assets. Experimental, 40 credits per call. Get id from companies_list.
-    Newest periods first. For more, repeat with offset=next_offset until null.
-    A period can span pages.
+    The latest filing per period and metric wins by default. Use as_of for
+    an inclusive UTC date (YYYY-MM-DD) or ISO timestamp with offset.
+    Set include="vintages" for separate disclosures, earliest release first
+    within each segment, period and metric. A change can be a recast.
+    Newest periods first. Repeat the same filters with offset=next_offset
+    until null. A period can span pages.
     Cite each value's source_filing, period and currency. Segment revenue may
     include intersegment sales and geographies can overlap. Do not sum to
     consolidated totals. Omit period for assets. Coverage depends on XBRL
@@ -91,7 +95,10 @@ companies_segments_retrieve:
   examples:
     - user_says: "Annual revenue by business segment"
       parameters: "id=<company_id>, axis='business', metric='revenue', period='FY'"
-      notes: "The latest filing for each period and metric wins by default."
+      notes: "Cite page_number when available."
+    - user_says: "Compare annual segment disclosures available by 2025 year-end"
+      parameters: "id=<company_id>, axis='business', metric='revenue', period='FY', as_of='2025-12-31', include='vintages'"
+      notes: "Check revision_status and each source_filing."
 
 companies_financials_retrieve:
   when_to_use: >

@@ -8,8 +8,8 @@ Total tools registered: **27**
 | `companies_financials_retrieve` | 5315 | 3376 | 2172 |
 | `filings_search` | 3663 | 848 | 1127 |
 | `filings_markdown_retrieve` | 3460 | 478 | 984 |
+| `companies_segments_retrieve` | 2649 | 1090 | 934 |
 | `companies_list` | 1269 | 1976 | 811 |
-| `companies_segments_retrieve` | 2315 | 856 | 792 |
 | `filings_markdown_search_batch` | 2494 | 557 | 762 |
 | `companies_resolve_create` | 2727 | 87 | 702 |
 | `insider_transactions_list` | 1330 | 1310 | 659 |
@@ -32,7 +32,7 @@ Total tools registered: **27**
 | `get_fr_industry_classification_isic` | 190 | 33 | 55 |
 | `get_fr_markdown_fetch_strategy` | 187 | 33 | 54 |
 
-**Total approx tokens for `tools/list`: 14289**
+**Total approx tokens for `tools/list`: 14431**
 
 > **Methodology**: token count is approximated as `len(chars) // 4`
 > (per-tool description + JSON-serialized parameter schema). The actual
