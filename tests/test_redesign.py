@@ -13,7 +13,7 @@ def test_pruned_default_surface(mcp_module) -> None:
     """Cold reference / ISIC hierarchy / webhooks / watchlist tools are dropped
     from the default surface; the core tools stay.
 
-    The corporate-actions trio is here because `_PRUNED_EXCLUDE` is a DENYLIST:
+    The corporate-actions pair is here because `_PRUNED_EXCLUDE` is a DENYLIST:
     an upstream endpoint joins the LLM-facing surface the moment the snapshot is
     refreshed unless something stops it. Before #154 nothing asserted the newer
     entries, so deleting one would have silently promoted a 40-credit
@@ -23,9 +23,9 @@ def test_pruned_default_surface(mcp_module) -> None:
         "countries_list", "languages_list", "filings_history_retrieve",
         "isic_sections_list", "isic_classes_list",
         "webhooks_list", "watchlist_retrieve",
-        # #154, 2026-10-30: 40 credits each and all three self-described
+        # #154, 2026-10-30: 40 credits each and both self-described
         # "Experimental: the response may change without an API version bump".
-        "companies_segments_retrieve", "companies_splits_retrieve",
+        "companies_splits_retrieve",
         "companies_dividends_retrieve",
         # #149/#156 entries, likewise previously unasserted.
         "agent_key_claim", "agent_signup", "filings_document_retrieve",
@@ -35,7 +35,7 @@ def test_pruned_default_surface(mcp_module) -> None:
     ):
         assert gone not in tools, f"{gone} should be pruned from the default surface"
     for kept in (
-        "companies_list", "companies_financials_retrieve",
+        "companies_list", "companies_financials_retrieve", "companies_segments_retrieve",
         "filings_list", "filings_markdown_retrieve", "filing_types_list",
         "usage_retrieve", "filings_markdown_search_batch",
     ):
@@ -315,3 +315,49 @@ def test_the_fallback_covers_a_refusal_not_only_an_empty_result(mcp_module) -> N
         assert "refus" in d or "denied" in d or "not available to your plan" in d, (
             f"{name}'s fallback still excludes a refused call: {d!r}"
         )
+
+
+@pytest.mark.asyncio
+async def test_segments_forwarding(mcp_module, monkeypatch, fake_access_token, respx_router):
+    import httpx
+
+    from .conftest import TEST_API_BASE, TEST_CLIENT_ID
+
+    token = fake_access_token(client_id=TEST_CLIENT_ID)
+    monkeypatch.setattr(mcp_module, "get_access_token", lambda: token)
+    tool = mcp_module.mcp._tool_manager._tools["companies_segments_retrieve"]
+    assert tool.annotations.readOnlyHint
+    assert "40 credits" in tool.description and "intersegment" in tool.description
+    route = respx_router.get(f"{TEST_API_BASE}/companies/123/segments/").mock(
+        return_value=httpx.Response(200, json={"segments": [{"name": "Diagnostics", "values": [{"value": "1.02"}]}]})
+    )
+    result = await tool.fn(id=123, axis="business", metric="revenue", period="FY")
+    assert "Diagnostics" in result
+    assert dict(route.calls.last.request.url.params) == {
+        "axis": "business", "metric": "revenue", "period": "FY"
+    }
+
+    import json
+    groups = [{"name": name, "values": [
+        {"period_end": f"{year}-12-31", "value": str(year), "source_filing": {"id": year},
+         "label": "年" * 300} for year in range(1980, 2026)]} for name in ("North", "South")]
+    route.mock(return_value=httpx.Response(200, json={"segments": groups, "company_id": 123}))
+    seen = []
+    offset = 0
+    while offset is not None:
+        result = await tool.fn(id=123, offset=offset)
+        assert "offset" not in route.calls.last.request.url.params
+        assert len(result.encode()) <= 24012
+        page = json.loads(result.splitlines()[1])
+        assert page["company_id"] == 123 and page["total_values"] == 92
+        for group in page["segments"]:
+            for val in group["values"]:
+                assert val["value"] == str(val["source_filing"]["id"])
+                seen.append((group["name"], val["value"]))
+        offset = page["next_offset"]
+        assert offset is None or offset == len(seen) > 0
+    assert seen[0] == ("North", "2025")
+    assert len(set(seen)) == len(seen) == 92
+    calls = len(route.calls)
+    await tool.fn(id=123, offset=-1)
+    assert len(route.calls) == calls

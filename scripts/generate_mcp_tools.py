@@ -143,37 +143,8 @@ _PRUNED_EXCLUDE = {
     # generic tool template would fail on every call.
     "agent_key_claim",
     "filings_document_retrieve",
-    # Added with the 2026-10-30 refresh (#154). Three corporate-actions /
-    # segment endpoints, all three **40 credits per request** — joint most
-    # expensive we have, level with companies_financials_retrieve — and all
-    # three carrying "Experimental: the response may change without an API
-    # version bump" in their own descriptions.
-    #
-    # The decisive argument is an ASYMMETRY, not the cost: withholding a tool
-    # is cheap to reverse, shipping one is not. Clients build on what the
-    # default surface shows them, so putting an endpoint that may change shape
-    # without a version bump into the curated set exports that instability to
-    # every client — and `quota_exhausted` is already ~90% of all upstream
-    # errors on this surface, so a 40-credit call a model has no reason to
-    # prefer lands on the sorest spot we have. Each also has its own reason:
-    #
-    #   companies_segments_retrieve — coverage is only where segment notes are
-    #     XBRL-tagged (US, JP, KR, CL, IN and a few European filers), so on most
-    #     of the corpus it returns nothing and teaches the model to distrust it.
-    #   companies_splits_retrieve — an ADJUSTMENT PRIMITIVE rather than an
-    #     answer. companies_dividends_retrieve already returns `split_adjusted`
-    #     computed from exactly these splits, so a model wanting adjusted
-    #     amounts gets them without this call. Same "spend context to re-fetch
-    #     what another call already returns" ground as companies_merges_retrieve.
-    #   companies_dividends_retrieve — the genuinely arguable one, and excluded
-    #     on the experimental ground ALONE. It is real new capability with no
-    #     inline equivalent on the Company object, and dividend questions are
-    #     ordinary in this domain. It is a "not yet", not a "never".
-    #
-    # ⇒ REVISIT TRIGGER, all three: when the endpoint drops "Experimental" from
-    # its description. `MCP_FULL_SURFACE=1` emits all three today, so nothing is
-    # lost for a caller who asks for them deliberately.
-    "companies_segments_retrieve",
+    # Keep the experimental corporate actions on the full surface only.
+    # Segments have dedicated guidance on coverage, access and cost.
     "companies_splits_retrieve",
     "companies_dividends_retrieve",
     # Added with the 2026-11-04 refresh, after financial-reports/web#8991 (G6)
@@ -3512,7 +3483,35 @@ def _scrub_response(obj):
     return obj
 
 
-def _format_response(response: httpx.Response) -> str:
+def _segment_page(data: dict, offset: int) -> str:
+    """Page complete observations locally. Show the newest period across all segments first."""
+    groups = data.get("segments", [])
+    entries = [(i, v) for i, group in enumerate(groups) for v in group["values"]]
+    entries.sort(key=lambda pair: pair[1].get("period_end") or "", reverse=True)
+    total = len(entries)
+    page = {**data, "segments": [], "total_values": total, "next_offset": None}
+    selected = {}
+    def compact():
+        return _json.dumps(page, separators=(",", ":"), ensure_ascii=False)
+
+    result = compact()
+    for pos in range(offset, min(offset + 40, total)):
+        i, value = entries[pos]
+        if i not in selected:
+            selected[i] = {**groups[i], "values": []}
+            page["segments"].append(selected[i])
+        selected[i]["values"].append(value)
+        page["next_offset"] = pos + 1 if pos + 1 < total else None
+        candidate = compact()
+        if len(candidate.encode("utf-8")) > 24000:
+            if pos == offset:
+                raise ValueError("A single segment value exceeds the response limit. Use the REST endpoint.")
+            break
+        result = candidate
+    return result
+
+
+def _format_response(response: httpx.Response, *, segment_offset: int | None = None) -> str:
     """Format an httpx.Response as a JSON code block for the LLM.
 
     Sync — no I/O happens here, the response body is already buffered by httpx.
@@ -3520,6 +3519,9 @@ def _format_response(response: httpx.Response) -> str:
     try:
         response.raise_for_status()
         data = _scrub_response(response.json())
+        if segment_offset is not None:
+            page = _segment_page(data, segment_offset)
+            return f"```json\\n{page}\\n```"
         return f"```json\\n{_json.dumps(data, indent=2, ensure_ascii=False)}\\n```"
     except httpx.HTTPStatusError as exc:
         # Text tools are ~9 of 15 and used to return the raw upstream body here,
@@ -4342,7 +4344,7 @@ _LANDING_HTML = """<!DOCTYPE html>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>FinancialFilings MCP — Public-company filings in Claude, ChatGPT and Microsoft 365 Copilot</title>
-    <meta name="description" content="The official MCP (Model Context Protocol) connector for FinancialFilings. Direct access from Claude, Claude Code, ChatGPT, Microsoft 365 Copilot and any MCP-compatible client to regulatory filings, financial data, and corporate information from listed companies worldwide. 26 tools across 7 domains. Free for any FinancialFilings account.">
+    <meta name="description" content="The official MCP (Model Context Protocol) connector for FinancialFilings. Direct access from Claude, Claude Code, ChatGPT, Microsoft 365 Copilot and any MCP-compatible client to regulatory filings, financial data, and corporate information from listed companies worldwide. 27 tools across 7 domains. Free for any FinancialFilings account.">
     <meta name="robots" content="index, follow">
     __GOOGLE_SITE_VERIFICATION_META__
     <link rel="canonical" href="__MCP_BASE_URL__/">
@@ -4643,7 +4645,7 @@ _LANDING_HTML = """<!DOCTYPE html>
 
         <section class="stats">
             <div class="container stats__inner">
-                <div class="stat"><span class="stat__num">26</span><span class="stat__label">MCP tools</span></div>
+                <div class="stat"><span class="stat__num">27</span><span class="stat__label">MCP tools</span></div>
                 <div class="stat"><span class="stat__num">7</span><span class="stat__label">Tool domains</span></div>
                 <div class="stat"><span class="stat__num">Free</span><span class="stat__label">For any FinancialFilings account</span></div>
                 <div class="stat"><span class="stat__num">OAuth&nbsp;2.0</span><span class="stat__label">PKCE · DCR</span></div>
@@ -4659,7 +4661,7 @@ _LANDING_HTML = """<!DOCTYPE html>
                     <code id="mcp-url">__MCP_BASE_URL__/mcp</code>
                     <button class="btn btn--secondary" type="button" onclick="copyUrl()" id="copy-btn">Copy</button>
                 </div>
-                <p class="meta">Streamable HTTP · OAuth 2.0 · 26 tools</p>
+                <p class="meta">Streamable HTTP · OAuth 2.0 · 27 tools</p>
             </div>
         </section>
 
@@ -4670,7 +4672,7 @@ _LANDING_HTML = """<!DOCTYPE html>
                 <ol class="steps">
                     <li>Create a free account at <a href="__SIGNUP_URL__">financialfilings.com</a> if you don't have one yet — no paid plan required for MCP access.</li>
                     <li>In your MCP client (Claude, ChatGPT, Cursor, etc.), add a custom connector with the URL <code>__MCP_BASE_URL__/mcp</code>.</li>
-                    <li>Sign in via OAuth when prompted. The 26 tools become available immediately, no reconnection needed.</li>
+                    <li>Sign in via OAuth when prompted. The 27 tools become available immediately, no reconnection needed.</li>
                 </ol>
                 <a href="__LANDING_URL__" class="btn btn--secondary">Full setup guide →</a>
             </div>
@@ -4679,13 +4681,13 @@ _LANDING_HTML = """<!DOCTYPE html>
         <section class="section">
             <div class="container">
                 <p class="eyebrow">04 / Tools</p>
-                <h2>26 tools across 7 domains</h2>
+                <h2>27 tools across 7 domains</h2>
                 <p>A curated, read-only slice of the FinancialFilings REST API — the most useful endpoints exposed as LLM-callable tools, regenerated automatically from the OpenAPI schema.</p>
                 <div class="tools">
                     <div class="tool">
-                        <p class="tool__count">05 tools</p>
+                        <p class="tool__count">06 tools</p>
                         <p class="tool__name">Companies</p>
-                        <p class="tool__desc">Search, details, standardised financials, batch identifier resolution, next annual report date</p>
+                        <p class="tool__desc">Search, details, standardised financials, business and geographic segments, batch identifier resolution, next annual report date</p>
                     </div>
                     <div class="tool">
                         <p class="tool__count">07 tools</p>
@@ -4873,10 +4875,17 @@ async def {{ func_name }}(
     {%- for param in params %}
     {{ param.name }}: {{ param.py_type }}{{ param.default_val }},
     {%- endfor %}
+    {%- if func_name == "companies_segments_retrieve" %}
+    offset: int = 0,
+    {%- endif %}
 ) -> str:
     """{{ description }}"""
     try:
         _require_auth_context()
+        {%- if func_name == "companies_segments_retrieve" %}
+        if offset < 0:
+            raise ToolInputError("offset must be non-negative")
+        {%- endif %}
         query_params: dict[str, Any] = {
             {%- for param in params if param.is_query %}
             "{{ param.original_name }}": {{ param.name }},
@@ -4952,7 +4961,11 @@ async def {{ func_name }}(
                 }
                 return f"```json\\n{_json.dumps(miss, indent=2, ensure_ascii=False)}\\n```"
         {%- endif %}
+        {%- if func_name == "companies_segments_retrieve" %}
+        return _format_response(response, segment_offset=offset)
+        {%- else %}
         return _format_response(response)
+        {%- endif %}
     except UpstreamHTTPError:
         # See #104 — must stay an error, not become a successful string result.
         raise

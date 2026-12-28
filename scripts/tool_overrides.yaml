@@ -75,6 +75,24 @@ companies_retrieve:
       parameters: "id=<company_id from companies_list>"
       notes: "Returns lei field"
 
+companies_segments_retrieve:
+  when_to_use: >
+    Use for business segments or geographic revenue, operating profit and
+    assets. Experimental, 40 credits per call. Get id from companies_list.
+    Newest periods first. For more, repeat with offset=next_offset until null.
+    A period can span pages.
+    Cite each value's source_filing, period and currency. Segment revenue may
+    include intersegment sales and geographies can overlap. Do not sum to
+    consolidated totals. Omit period for assets. Coverage depends on XBRL
+    tagging. For missing segments, search the filing's segment note with
+    filings_markdown_search. Missing values are unknown, never zero.
+  when_not_to_use: >
+    For company totals use companies_financials_retrieve.
+  examples:
+    - user_says: "Annual revenue by business segment"
+      parameters: "id=<company_id>, axis='business', metric='revenue', period='FY'"
+      notes: "The latest filing for each period and metric wins by default."
+
 companies_financials_retrieve:
   when_to_use: >
     Use to get standardized financial line items (income statement,

@@ -24,6 +24,10 @@ Key params: `id`.
 
 Returns (Company): the CompanyMinimal fields plus `description`, `homepage_link`, `ir_link`, `address`/`city`/`zip_code`, `country_code`, `ticker`, `sector`/`industry_group`/`industry`/`sub_industry`, `isins`/`primary_isin`, `lei`, `listing_status`/`delisting_date`, `legal_status`/`legal_form`/`jurisdiction`, `is_merged`/`merged_into`, `latest_going_concern` (nullable object with `doubt`, `status`, `source`, `evidence_quote`, `filing_id`, `filing_type`, `release_datetime`, `checked_at`). There is no `website`, `headquarters`, or parent/subsidiary field.
 
+### `companies_segments_retrieve`
+
+Use the company `id` with `axis="business"` or `axis="geographic"`. For annual revenue use `metric="revenue", period="FY"`. For assets omit `period`. Cite the currency, period and `source_filing` of each value. Segment sales can include intersegment transactions. An empty list means no matching coverage.
+
 ### `companies_financials_retrieve`
 Normalized financial line items. **outputSchema-advertised**: Claude can render structured cards.
 
@@ -323,7 +327,7 @@ Pitfall: there are no free-form event names: a webhook fires on the three `trigg
 
 ## Tool annotation summary
 
-- 58 tools have `readOnlyHint=true` (safe to call without confirmation). 23 of the 26 on the
+- 58 tools have `readOnlyHint=true` (safe to call without confirmation). 24 of the 27 on the
   default surface are; the other three are the saved-search tools that change state
   (`filings_search_save`, `filings_search_new`, `filings_search_saved_delete`).
 - 12 tools have `destructiveHint=true` (mutations: watchlist add/remove, webhook create and
