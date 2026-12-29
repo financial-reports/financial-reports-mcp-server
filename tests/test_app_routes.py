@@ -389,23 +389,142 @@ def test_mcp_rejects_unsupported_protocol_version_with_400(mcp_module) -> None:
     assert body["error"] == "unsupported_protocol_version"
     assert "supported_versions" in body
     assert mcp_module.DEFAULT_MCP_PROTOCOL_VERSION in body["supported_versions"]
+    assert "2025-11-25" in body["supported_versions"]
+    assert "2026-07-28" in body["supported_versions"]
 
 
 def test_mcp_echoes_protocol_version_header(mcp_module) -> None:
-    """Server should echo MCP-Protocol-Version on /mcp responses so clients
-    can detect downgrades."""
+    """Server should accept 2025-11-25 and 2026-07-28 (letting unauthenticated
+    probes reach the OAuth 401 challenge rather than 400) and echo the header."""
     with TestClient(mcp_module.app) as client:
-        resp = client.post(
-            "/mcp",
-            headers={
-                "Content-Type": "application/json",
-                "Accept": "application/json,text/event-stream",
-                "MCP-Protocol-Version": "2025-11-25",
-            },
-            json={"jsonrpc": "2.0", "id": 1, "method": "initialize"},
-        )
-    # Header must be present regardless of auth outcome.
-    assert resp.headers.get("mcp-protocol-version") == "2025-11-25"
+        for version in ("2025-11-25", "2026-07-28"):
+            resp = client.post(
+                "/mcp",
+                headers={
+                    "Content-Type": "application/json",
+                    "Accept": "application/json,text/event-stream",
+                    "MCP-Protocol-Version": version,
+                },
+                json={"jsonrpc": "2.0", "id": 1, "method": "initialize"},
+            )
+            assert resp.status_code == 401, (
+                f"MCP-Protocol-Version={version} must reach OAuth 401, got {resp.status_code}: {resp.text}"
+            )
+            assert resp.headers.get("mcp-protocol-version") == version
+            assert 'scope="openid email profile"' in resp.headers.get("www-authenticate", "")
+
+
+def test_mcp_authenticated_accepts_2026_07_28_through_streamable_http(
+    monkeypatch, respx_router
+) -> None:
+    """End-to-end authenticated Streamable HTTP check for MCP-Protocol-Version 2026-07-28 (#246).
+
+    Testing only unauthenticated /mcp stops at OAuth 401 before reaching
+    mcp.server.streamable_http._validate_protocol_version(). This test exercises
+    the full authenticated transport path to prove:
+      1. tools/list with MCP-Protocol-Version: 2026-07-28 returns HTTP 200.
+      2. initialize with 2026-07-28 still negotiates handshake version 2025-11-25
+         (mcp.shared.version.SUPPORTED_PROTOCOL_VERSIONS is not mutated in place).
+      3. server/discover probe with 2026-07-28 returns HTTP 200 (JSON-RPC error
+         so mode='auto' clients fall back to initialize cleanly, never HTTP 400).
+      4. 2025-11-25 continues to return HTTP 200 and bogus 1999-01-01 still 400s.
+    """
+    import importlib
+    import sys
+
+    import mcp.shared.version as mcp_shared_version
+
+    import src.financial_reports_mcp as m  # type: ignore
+
+    monkeypatch.setenv("MCP_BASE_URL", "http://localhost:8000")
+    monkeypatch.setenv("DEV_MODE_API_KEY", "dev-test-key")
+    monkeypatch.setenv("MCP_STARTUP_SELFCHECK", "off")
+    try:
+        importlib.reload(m)
+
+        assert "2026-07-28" not in mcp_shared_version.SUPPORTED_PROTOCOL_VERSIONS
+
+        base_headers = {
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+        }
+        with TestClient(m.app) as client:
+            # 1. Stateless tools/list with 2026-07-28 header + _meta succeeds with HTTP 200
+            r_list = client.post(
+                "/mcp",
+                headers={**base_headers, "MCP-Protocol-Version": "2026-07-28"},
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/list",
+                    "params": {
+                        "_meta": {
+                            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                            "io.modelcontextprotocol/clientCapabilities": {},
+                        }
+                    },
+                },
+            )
+            assert r_list.status_code == 200, r_list.text
+            assert r_list.headers.get("mcp-protocol-version") == "2026-07-28"
+            assert '"companies_list"' in r_list.text
+
+            # 2. initialize with 2026-07-28 downgrades negotiated handshake version to 2025-11-25
+            r_init = client.post(
+                "/mcp",
+                headers={**base_headers, "MCP-Protocol-Version": "2026-07-28"},
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "initialize",
+                    "params": {
+                        "protocolVersion": "2026-07-28",
+                        "capabilities": {},
+                        "clientInfo": {"name": "claude-code", "version": "2.1.358"},
+                    },
+                },
+            )
+            assert r_init.status_code == 200, r_init.text
+            assert '"protocolVersion":"2025-11-25"' in r_init.text
+
+            # 3. server/discover probe does not HTTP 400 (returns HTTP 200 JSON-RPC error for legacy fallback)
+            r_discover = client.post(
+                "/mcp",
+                headers={**base_headers, "MCP-Protocol-Version": "2026-07-28"},
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "server/discover",
+                    "params": {
+                        "_meta": {
+                            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                            "io.modelcontextprotocol/clientCapabilities": {},
+                        }
+                    },
+                },
+            )
+            assert r_discover.status_code == 200, r_discover.text
+            assert '"error"' in r_discover.text
+
+            # 4. 2025-11-25 still returns HTTP 200
+            r_2025 = client.post(
+                "/mcp",
+                headers={**base_headers, "MCP-Protocol-Version": "2025-11-25"},
+                json={"jsonrpc": "2.0", "id": 4, "method": "tools/list", "params": {}},
+            )
+            assert r_2025.status_code == 200, r_2025.text
+            assert r_2025.headers.get("mcp-protocol-version") == "2025-11-25"
+
+            # 5. Bogus version still rejected with HTTP 400
+            r_bad = client.post(
+                "/mcp",
+                headers={**base_headers, "MCP-Protocol-Version": "1999-01-01"},
+                json={"jsonrpc": "2.0", "id": 5, "method": "tools/list", "params": {}},
+            )
+            assert r_bad.status_code == 400
+            assert r_bad.json()["error"] == "unsupported_protocol_version"
+    finally:
+        sys.modules.pop("src.financial_reports_mcp", None)
 
 
 def test_www_authenticate_includes_scope_param(mcp_module) -> None:

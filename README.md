@@ -238,7 +238,7 @@ The repository ships an [Agent Skill](skills/financial-filings-research/) — `f
 
 Compliant with the [MCP 2025-11-25 specification](https://modelcontextprotocol.io/specification/2025-11-25):
 
-- ✅ **Streamable HTTP transport** — `POST /mcp` with `MCP-Protocol-Version` echo, 400 on unsupported versions
+- ✅ **Streamable HTTP transport** - `POST /mcp` with `MCP-Protocol-Version` echo (accepts `2024-11-05` through `2026-07-28`), 400 on unsupported versions
 - ✅ **OAuth 2.0** — RFC 7591 dynamic client registration + PKCE S256
 - ✅ **RFC 9728 protected-resource metadata** — both at `/.well-known/oauth-protected-resource` and `/.well-known/oauth-protected-resource/mcp`
 - ✅ **Tool annotations** — every tool has `title` plus `readOnlyHint` or `destructiveHint`

@@ -271,6 +271,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response
 from fastmcp import FastMCP
+from fastmcp.exceptions import ToolError
 import fastmcp.server.auth.handlers.authorize as _fastmcp_authorize_handlers
 from fastmcp.server.auth.providers.aws import (
     AWSCognitoProvider,
@@ -279,6 +280,7 @@ from fastmcp.server.auth.providers.aws import (
 from fastmcp.server.auth.oauth_proxy import OAuthProxy, ProxyDCRClient
 from fastmcp.server.dependencies import get_access_token
 from fastmcp.server.middleware import Middleware
+import mcp.server.streamable_http as _mcp_streamable_http
 from mcp.types import Icon, ToolAnnotations
 from pydantic import Field, StrictInt
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -659,19 +661,40 @@ ALLOWED_MCP_ORIGIN_SUFFIXES = (
     ".claude.com",
 )
 
-# Supported MCP protocol versions. The latest spec (2025-11-25) requires
-# the server to 400 on requests carrying an MCP-Protocol-Version header
-# whose value isn't supported, and to echo the negotiated version on
-# every response after init.
+# Supported MCP protocol versions. The Streamable HTTP spec requires the server
+# to return HTTP 400 on requests carrying an unsupported MCP-Protocol-Version
+# header and to echo the negotiated version on responses.
+#
+# Official MCP specification revisions (oldest to newest, matching
+# mcp_types.version.KNOWN_PROTOCOL_VERSIONS):
+#   - Handshake era: 2024-11-05, 2025-03-26, 2025-06-18, 2025-11-25
+#   - Modern stateless era: 2026-07-28
+#
+# Clients upgraded to MCP 2026-07-28 (Claude Code 2.1.358+, Claude-User,
+# openai-mcp, mcp Python SDK v2 / httpx2) send MCP-Protocol-Version: 2026-07-28
+# on OAuth discovery probes and stateless/auto-negotiation requests. Accepting
+# 2026-07-28 at the transport boundary lets unauthenticated probes reach the
+# OAuth 401 challenge and authenticated requests reach the stateless server
+# without spurious HTTP 400s, while bogus versions (e.g. 1999-01-01) still 400.
 SUPPORTED_MCP_PROTOCOL_VERSIONS = frozenset(
     {
         "2024-11-05",
         "2025-03-26",
         "2025-06-18",
         "2025-11-25",
+        "2026-07-28",
     }
 )
 DEFAULT_MCP_PROTOCOL_VERSION = "2025-11-25"
+
+# Align mcp 1.x StreamableHTTPServerTransport's header allowlist with ours
+# without mutating mcp.shared.version.SUPPORTED_PROTOCOL_VERSIONS in place
+# (mcp.server.session uses that shared list for `initialize` handshake
+# negotiation, which must keep negotiating handshake versions <= 2025-11-25).
+_mcp_streamable_http.SUPPORTED_PROTOCOL_VERSIONS = sorted(
+    set(_mcp_streamable_http.SUPPORTED_PROTOCOL_VERSIONS)
+    | SUPPORTED_MCP_PROTOCOL_VERSIONS
+)
 
 MCP_VERSION = os.environ.get("MCP_VERSION", "dev")
 
@@ -2506,12 +2529,17 @@ class UpstreamWindowIgnored(RuntimeError):
     """
 
 
-class UpstreamHTTPError(RuntimeError):
+class UpstreamHTTPError(ToolError, RuntimeError):
     """Raised when the upstream FinancialFilings API rejects a tool call.
 
+    Subclasses FastMCP's ``ToolError`` (a ``FastMCPError``) so ``ToolManager``
+    re-raises it directly instead of logging a full ERROR traceback on every
+    expected client 4xx/429 response. Also subclasses ``RuntimeError`` for
+    backwards compatibility with direct callers and tests.
+
     Carries machine-readable context for the analytics middleware
-    (`upstream_status`, `request_id`) and an actionable message for the
-    LLM client. The upstream response body is logged server-side only —
+    (`upstream_status`, `request_id`, `error_kind`) and an actionable message
+    for the LLM client. The upstream response body is logged server-side only -
     it never reaches the client.
     """
 
@@ -2522,24 +2550,26 @@ class UpstreamHTTPError(RuntimeError):
         upstream_status: Optional[int] = None,
         request_id: Optional[str] = None,
         error_kind: str = "unknown",
+        _logged: bool = False,
     ) -> None:
         super().__init__(message)
         self.upstream_status = upstream_status
         self.request_id = request_id
         # Stable enum-ish string so analytics can GROUP BY failure class
         # without re-parsing the human message. Values:
-        #   "missing_profile"       — Cognito sub has no matching FR UserProfile
-        #   "expired_token"         — upstream said the token expired (or HTTP 401)
-        #   "invalid_credentials"   — any other 401/403
-        #   "quota_exhausted"       — 429, plan allowance spent for the period
-        #   "spend_cap_daily"       — 429, PAYG daily spend cap
-        #   "spend_ceiling_monthly" — 429, PAYG monthly self-serve ceiling
-        #   "burst_limit"           — 429, too many requests per minute
-        #   "rate_limited"          — 429 we could not classify (retry advice)
-        #   "search_too_slow"       — 503, a full-text search too heavy to answer in time
-        #   "transient"             — HTTP 5xx
-        #   "unknown"               — anything else
+        #   "missing_profile"       - Cognito sub has no matching FR UserProfile
+        #   "expired_token"         - upstream said the token expired (or HTTP 401)
+        #   "invalid_credentials"   - any other 401/403
+        #   "quota_exhausted"       - 429, plan allowance spent for the period
+        #   "spend_cap_daily"       - 429, PAYG daily spend cap
+        #   "spend_ceiling_monthly" - 429, PAYG monthly self-serve ceiling
+        #   "burst_limit"           - 429, too many requests per minute
+        #   "rate_limited"          - 429 we could not classify (retry advice)
+        #   "search_too_slow"       - 503, a full-text search too heavy to answer in time
+        #   "transient"             - HTTP 5xx
+        #   "unknown"               - anything else
         self.error_kind = error_kind
+        self._logged = _logged
 
 
 # Upstream `detail` strings we discriminate on. Source of truth:
@@ -3279,12 +3309,30 @@ def _upstream_hint(
     return "The request was rejected upstream — check the arguments."
 
 
+def _is_expected_client_upstream_error(exc: UpstreamHTTPError) -> bool:
+    """True for expected client-caused upstream errors (4xx / quota limits).
+
+    Expected 4xx/429 errors log at WARNING so real 5xx faults, transport
+    failures, and unexpected 200 payload contract errors are not drowned out in
+    Cloud Logging, VictoriaLogs, or GlitchTip.
+    """
+    status = exc.upstream_status
+    if isinstance(status, int) and not isinstance(status, bool) and 400 <= status < 500:
+        return True
+    if status is None and exc.error_kind in _NON_RETRYABLE_429:
+        return True
+    return False
+
+
 def _raise_upstream_error(func_name: str, response: httpx.Response) -> None:
     """Log full upstream context server-side, raise a typed, actionable error.
 
     The log line carries the response body snippet and a token fingerprint
-    (alg/kid presence — never the token); the raised message carries only
-    status, request id, and a next-step hint.
+    (alg/kid presence - never the token); the raised message carries only
+    status, request id, and a next-step hint. Client-caused 4xx/429 responses
+    are marked `_logged=True` so `_ToolErrorLoggingMiddleware` does not also
+    log an ERROR traceback, while 5xx / unexpected statuses keep `_logged=False`
+    so the middleware emits a single ERROR with tool name and stacktrace.
     """
     status = response.status_code
     request_id = _upstream_request_id(response)
@@ -3299,9 +3347,9 @@ def _raise_upstream_error(func_name: str, response: httpx.Response) -> None:
         request_id,
         current_call_id(),
         _jwt_fingerprint(_current_token.get()),
-        # Redact before logging: some gateways echo the Authorization header
-        # in error bodies, and this line ships to the log aggregator.
-        sanitize_error_detail(body_text),
+        # Redact before logging: gateways or 4xx validation responses can echo
+        # Authorization headers or caller-pasted API keys in error bodies.
+        _redact_opaque(sanitize_error_detail(body_text)),
     )
     suffix = f" (request-id: {request_id})" if request_id else ""
     hint = _upstream_hint(
@@ -3315,6 +3363,7 @@ def _raise_upstream_error(func_name: str, response: httpx.Response) -> None:
         upstream_status=status,
         request_id=request_id,
         error_kind=error_kind,
+        _logged=(400 <= status < 500),
     )
 
 
@@ -3327,18 +3376,35 @@ def _raise_upstream_text_error(response: httpx.Response, body_text: str) -> None
     and a missing filing id both came back "successful", which makes
     "filing not found" indistinguishable from "filing has no text".
 
-    The message and the analytics side-effect are unchanged — only the
-    delivery is, so callers can tell success from failure.
+    The message and the analytics side-effect are unchanged - only the
+    delivery is, so callers can tell success from failure. Client-caused
+    4xx/429 responses log once at WARNING (`_logged=True`); 5xx / unexpected
+    statuses keep `_logged=False` so `_ToolErrorLoggingMiddleware` logs a
+    single ERROR with the tool name and full stacktrace.
     """
+    status = response.status_code
+    request_id = _upstream_request_id(response)
+    error_kind = _classify_upstream_error(status, body_text)
+    logger.warning(
+        "upstream text tool status=%d kind=%s request_id=%s client_request_id=%s "
+        "token_fp=%s body=%r",
+        status,
+        error_kind,
+        request_id,
+        current_call_id(),
+        _jwt_fingerprint(_current_token.get()),
+        _redact_opaque(sanitize_error_detail(body_text)),
+    )
     message = _upstream_error_text(response, body_text)
     raise UpstreamHTTPError(
         message,
-        upstream_status=response.status_code,
-        request_id=_upstream_request_id(response),
+        upstream_status=status,
+        request_id=request_id,
         # Without this the middleware reads the constructor default "unknown"
         # once the call raises, silently degrading quota / spend-cap / burst /
         # credential classification in analytics.
-        error_kind=_classify_upstream_error(response.status_code, body_text),
+        error_kind=error_kind,
+        _logged=(400 <= status < 500),
     )
 
 
@@ -3716,6 +3782,48 @@ _usage_emitter = build_emitter_from_env()
 # stateless_http drops `clientInfo` after `initialize`, and with several replicas
 # the initialize and the tool call routinely land on different ones. None when
 # Redis is unset (dev/tests) — attribution then works per-process only.
+class _ToolErrorLoggingMiddleware(Middleware):
+    """Log UpstreamHTTPError failures not already logged at their raise site.
+
+    UpstreamHTTPError subclasses FastMCP ToolError so ToolManager does not log
+    an ERROR traceback for expected 4xx/429 responses. Any direct raise site
+    (e.g. batch quota exhaustion, saved-search 404/400, transport timeouts, or
+    5xx/malformed-200 contract failures) is logged here at WARNING for expected
+    client errors and ERROR (with traceback) for real server/transport faults.
+    """
+
+    async def on_call_tool(self, context, call_next):
+        try:
+            return await call_next(context)
+        except UpstreamHTTPError as exc:
+            if not getattr(exc, "_logged", False):
+                tool_name = getattr(getattr(context, "message", None), "name", "unknown")
+                if _is_expected_client_upstream_error(exc):
+                    logger.warning(
+                        "tool %s client error status=%s kind=%s request_id=%s "
+                        "client_request_id=%s: %s",
+                        tool_name,
+                        exc.upstream_status,
+                        exc.error_kind,
+                        exc.request_id,
+                        current_call_id(),
+                        sanitize_error_detail(str(exc)),
+                    )
+                else:
+                    logger.error(
+                        "tool %s upstream error status=%s kind=%s request_id=%s "
+                        "client_request_id=%s: %s",
+                        tool_name,
+                        exc.upstream_status,
+                        exc.error_kind,
+                        exc.request_id,
+                        current_call_id(),
+                        sanitize_error_detail(str(exc)),
+                        exc_info=True,
+                    )
+            raise
+
+
 mcp.add_middleware(UsageAnalyticsMiddleware(
     _usage_emitter, server_version=MCP_VERSION,
     # `_redis_client` is only bound inside the `if MCP_REDIS_URL:` branch above,
@@ -3723,6 +3831,9 @@ mcp.add_middleware(UsageAnalyticsMiddleware(
     # NameError'ing the server at import time when Redis is unset.
     client_info_store=globals().get("_redis_client"),
 ))
+# Registered AFTER UsageAnalyticsMiddleware so current_call_id() is populated
+# when logging unhandled UpstreamHTTPError raises.
+mcp.add_middleware(_ToolErrorLoggingMiddleware())
 
 # stateless_http=True — build a fresh transport per request instead of holding an
 # in-memory session table keyed by `Mcp-Session-Id`. This connector runs as a
