@@ -392,7 +392,12 @@ async def test_segment_vintages_keep_the_cutoff_and_distinct_filings_across_page
     route = respx_router.get(f"{TEST_API_BASE}/companies/123/segments/").mock(
         return_value=httpx.Response(200, json={"segments": [{"name": "Diagnostics", "values": values}]})
     )
-    filters = {"as_of": "2025-01-01T10:00:00+02:00", "include": "vintages", "period": "FY"}
+    filters = {
+        "as_of": "2025-01-01T00:30:00+02:00",  # Previous calendar day in UTC.
+        "include": "vintages",
+        "include_predecessors": True,
+        "period": "FY",
+    }
     async with Client(mcp_module.mcp) as client:
         tool = next(t for t in await client.list_tools() if t.name == name)
         assert "as_of" in tool.description and "revision_status" in tool.description
@@ -403,10 +408,12 @@ async def test_segment_vintages_keep_the_cutoff_and_distinct_filings_across_page
         seen = []
         for offset, expected_next in [(0, 40), (40, None)]:
             reply = await client.call_tool(name, {"id": 123, "offset": offset, **filters})
-            assert dict(route.calls.last.request.url.params) == filters
+            assert dict(route.calls.last.request.url.params) == {**filters, "include_predecessors": "true"}
             page = json.loads(reply.content[0].text.splitlines()[1])
             assert page["next_offset"] == expected_next
             seen.extend(page["segments"][0]["values"])
         assert seen == values
+        predecessor_help = tool.inputSchema["properties"]["include_predecessors"]["description"]
+        assert "links effective after the cutoff's UTC day are excluded" in predecessor_help
         await client.call_tool(name, {"id": 123, "as_of": "2025-01-01"})
         assert dict(route.calls.last.request.url.params) == {"as_of": "2025-01-01"}
