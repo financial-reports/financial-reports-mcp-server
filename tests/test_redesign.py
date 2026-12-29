@@ -413,6 +413,7 @@ async def test_segment_vintages_keep_the_cutoff_and_distinct_filings_across_page
             assert page["next_offset"] == expected_next
             seen.extend(page["segments"][0]["values"])
         assert seen == values
+        assert "Undated links remain eligible" in tool.description
         predecessor_help = tool.inputSchema["properties"]["include_predecessors"]["description"]
         assert "links effective after the cutoff's UTC day are excluded" in predecessor_help
         await client.call_tool(name, {"id": 123, "as_of": "2025-01-01"})

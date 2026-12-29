@@ -81,8 +81,9 @@ companies_segments_retrieve:
     assets. Experimental, 40 credits per call. Get id from companies_list.
     The latest filing per period and metric wins by default. Use as_of for
     an inclusive UTC date (YYYY-MM-DD) or ISO timestamp with offset.
-    With include_predecessors=true and as_of, links must take effect on or
-    before the cutoff's UTC day. Filing releases must meet the exact cutoff.
+    With include_predecessors=true, as_of excludes links dated after the
+    cutoff's UTC day. Undated links remain eligible. Filing releases still
+    have to fall at or before the cutoff instant.
     Set include="vintages" for separate disclosures, earliest release first
     within each segment, period and metric. A change can be a recast.
     Newest periods first. Repeat the same filters with offset=next_offset
