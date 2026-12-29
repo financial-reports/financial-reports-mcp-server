@@ -84,6 +84,24 @@ def test_the_topic_rule_keeps_over_routing_in_check(mcp_module) -> None:
     assert "line items: companies_financials_retrieve" in rule
 
 
+def test_segment_breakdowns_reach_clients_with_capped_instructions(mcp_module) -> None:
+    rule = _rule(mcp_module, 1)
+    assert rule in _instructions(mcp_module)[:CLIENT_INSTRUCTION_CAP]
+    assert "Business segments or geographic breakdowns → companies_segments_retrieve" in rule
+    assert "Company line items: companies_financials_retrieve" in rule
+
+
+@pytest.mark.asyncio
+async def test_markdown_guide_routes_segment_figures_before_filing_text(mcp_module) -> None:
+    guide = await mcp_module.get_fr_markdown_fetch_strategy.fn()
+    assert guide == mcp_module._resource_markdown.fn()
+    assert "companies_segments_retrieve" in guide
+    assert 'axis="business"' in guide and 'axis="geographic"' in guide
+    assert guide.index("companies_segments_retrieve") < guide.index("filings_markdown_search")
+    assert "40 credits per call" in guide and "source_filing" in guide
+    assert "debt schedules, segment data" not in guide
+
+
 def test_resolve_company_first_applies_only_when_a_company_is_named(mcp_module) -> None:
     text = _instructions(mcp_module)
     assert "Resolve company first" not in text, "the unconditional rule is back"
