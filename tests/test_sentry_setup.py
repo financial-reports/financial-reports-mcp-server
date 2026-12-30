@@ -300,6 +300,132 @@ def test_before_send_drops_expected_4xx_and_keeps_5xx_errors() -> None:
     assert kept is not None and kept["message"] == "502"
 
 
+def test_before_send_filters_real_upstream_http_error_by_upstream_status(
+    mcp_module,
+) -> None:
+    """REGRESSION (#246 / GlitchTip #472): real UpstreamHTTPError stores
+    `upstream_status`, not `status_code`. Expected 4xx/429 and batch quota
+    exhaustion must be dropped, while real 5xx, transport timeouts, and
+    malformed-200 contract bugs must still reach GlitchTip."""
+    from fastmcp.exceptions import ToolError
+
+    UpstreamHTTPError = mcp_module.UpstreamHTTPError
+
+    for status in (400, 401, 402, 403, 404, 429):
+        exc = UpstreamHTTPError(f"status {status}", upstream_status=status)
+        assert (
+            sentry_setup.before_send(
+                {"message": f"{status}"},
+                {"exc_info": (UpstreamHTTPError, exc, None)},
+            )
+            is None
+        ), f"Expected real UpstreamHTTPError(upstream_status={status}) to be dropped"
+
+    # Batch all-(quota) error has upstream_status=None, error_kind="quota_exhausted"
+    batch_quota = UpstreamHTTPError(
+        "no remaining quota", upstream_status=None, error_kind="quota_exhausted"
+    )
+    assert (
+        sentry_setup.before_send(
+            {"message": "batch quota"},
+            {"exc_info": (UpstreamHTTPError, batch_quota, None)},
+        )
+        is None
+    )
+
+    # Wrapped cause: ToolError(...) from UpstreamHTTPError(upstream_status=429)
+    try:
+        try:
+            raise UpstreamHTTPError("429", upstream_status=429)
+        except UpstreamHTTPError as inner:
+            raise ToolError(f"wrapped: {inner}") from inner
+    except ToolError as wrapped:
+        assert (
+            sentry_setup.before_send(
+                {"message": "wrapped 429"},
+                {"exc_info": (ToolError, wrapped, None)},
+            )
+            is None
+        )
+
+    # Real faults MUST NOT be dropped: 503, transport timeout (None/unknown), malformed 200
+    for exc, label in (
+        (UpstreamHTTPError("503", upstream_status=503, error_kind="transient"), "503"),
+        (UpstreamHTTPError("timeout", upstream_status=None, error_kind="unknown"), "timeout"),
+        (UpstreamHTTPError("bad 200 shape", upstream_status=200), "bad-200"),
+    ):
+        kept = sentry_setup.before_send(
+            {"message": label},
+            {"exc_info": (UpstreamHTTPError, exc, None)},
+        )
+        assert kept is not None and kept["message"] == label, (
+            f"Real fault ({label}) was wrongly dropped by before_send"
+        )
+
+
+def test_end_to_end_client_429_does_not_emit_sentry_event_but_503_does(
+    mcp_module, monkeypatch, fake_access_token, respx_router
+) -> None:
+    """End-to-end GlitchTip guard: a real tool call hitting upstream 429/400/402/403
+    must produce zero GlitchTip events, while upstream 503 still emits one."""
+    import asyncio
+
+    import httpx
+    from fastmcp import Client
+    from fastmcp.exceptions import ToolError
+
+    from .conftest import TEST_API_BASE, TEST_CLIENT_ID
+
+    at = fake_access_token(client_id=TEST_CLIENT_ID, token="real-access-token")
+    monkeypatch.setattr(mcp_module, "get_access_token", lambda: at)
+
+    sent_payloads: list[str] = []
+    ok = sentry_setup.init_sentry(
+        dsn="https://pub@errors.financialfilings.com/2",
+        release="1.4.246",
+        allow_in_pytest=True,
+        _transport=_MemoryTransport(sent_payloads),
+    )
+    assert ok is True
+
+    async def _run() -> None:
+        async with Client(mcp_module.mcp) as client:
+            for status in (400, 402, 403, 429):
+                respx_router.get(f"{TEST_API_BASE}/companies/").mock(
+                    return_value=httpx.Response(status, json={"detail": f"err {status}"})
+                )
+                try:
+                    await client.call_tool("companies_list", {})
+                except ToolError:
+                    pass
+            assert len(sent_payloads) == 0, (
+                f"Expected 0 GlitchTip events for 4xx/429, got {len(sent_payloads)}"
+            )
+
+            respx_router.get(f"{TEST_API_BASE}/companies/").mock(
+                return_value=httpx.Response(503, text="upstream outage")
+            )
+            try:
+                await client.call_tool("companies_list", {})
+            except ToolError:
+                pass
+            assert len(sent_payloads) == 1, (
+                f"Expected 1 GlitchTip event for 503, got {len(sent_payloads)}"
+            )
+            import json
+
+            ev = json.loads(sent_payloads[0])
+            assert ev.get("exception", {}).get("values"), (
+                "Expected 503 GlitchTip event to carry exception + stacktrace for grouping"
+            )
+            assert "companies_list" in ev.get("logentry", {}).get("formatted", "")
+
+    try:
+        asyncio.run(_run())
+    finally:
+        sentry_sdk.init(dsn="")
+
+
 def test_before_send_scrubs_list_shaped_headers_and_before_breadcrumb() -> None:
     event = {
         "request": {

@@ -504,3 +504,249 @@ def test_no_generated_tool_calls_a_builtin_its_signature_shadows(mcp_module) -> 
         )
 
     assert not offenders, "\n".join(offenders)
+
+
+# ---------------------------------------------------------------------------
+# Client 4xx/429 log severity downgrade vs 5xx ERROR retention (#246)
+# ---------------------------------------------------------------------------
+
+
+def test_upstream_http_error_subclasses_fastmcp_tool_error_and_runtime_error(
+    mcp_module,
+) -> None:
+    """UpstreamHTTPError must subclass FastMCP ToolError so ToolManager does
+    not emit an ERROR traceback on every client 4xx/429, while keeping
+    RuntimeError for backwards compatibility."""
+    from fastmcp.exceptions import ToolError
+
+    assert issubclass(mcp_module.UpstreamHTTPError, ToolError)
+    assert issubclass(mcp_module.UpstreamHTTPError, RuntimeError)
+
+
+@pytest.mark.parametrize("status", [400, 402, 403, 404, 429])
+@pytest.mark.asyncio
+async def test_structured_tool_client_4xx_logs_warning_not_error(
+    mcp_module, monkeypatch, fake_access_token, respx_router, caplog, status
+) -> None:
+    """Structured tool 4xx/429 calls through real FastMCP dispatch must log at
+    WARNING (zero ERROR records) while preserving isError + analytics."""
+    from fastmcp import Client
+    from fastmcp.exceptions import ToolError
+
+    _auth_as(mcp_module, monkeypatch, fake_access_token)
+    respx_router.get(f"{TEST_API_BASE}/companies/").mock(
+        return_value=httpx.Response(
+            status,
+            json={"detail": f"client error {status}"},
+            headers={"cf-ray": f"ray-{status}-FRA"},
+        )
+    )
+    captured: list[dict] = []
+    monkeypatch.setattr(mcp_module._usage_emitter, "emit", lambda ev: captured.append(ev))
+
+    with caplog.at_level(logging.WARNING):
+        async with Client(mcp_module.mcp) as client:
+            with pytest.raises(ToolError):
+                await client.call_tool("companies_list", {})
+
+    error_records = [r for r in caplog.records if r.levelno >= logging.ERROR]
+    assert not error_records, (
+        f"Unexpected ERROR log on client {status}: {[r.getMessage() for r in error_records]}"
+    )
+    warning_records = [
+        r for r in caplog.records
+        if r.levelno == logging.WARNING and f"status={status}" in r.getMessage()
+    ]
+    assert len(warning_records) == 1, (
+        f"Expected exactly 1 WARNING log containing status={status}, got {len(warning_records)}"
+    )
+    assert captured and captured[-1]["status"] == "error"
+    assert captured[-1]["upstream_status"] == status
+
+
+@pytest.mark.parametrize("status", [400, 402, 403, 404, 429])
+@pytest.mark.asyncio
+async def test_text_tool_client_4xx_logs_warning_not_error(
+    mcp_module, monkeypatch, fake_access_token, respx_router, caplog, status
+) -> None:
+    """Text tool 4xx/429 calls through real FastMCP dispatch must log at
+    WARNING (zero ERROR records) while preserving isError + analytics."""
+    from fastmcp import Client
+    from fastmcp.exceptions import ToolError
+
+    _auth_as(mcp_module, monkeypatch, fake_access_token)
+    echoed_pat = "fr_pat_secretkey1234567890abcdef"
+    respx_router.get(f"{TEST_API_BASE}/filing-types/").mock(
+        return_value=httpx.Response(
+            status,
+            json={"detail": f"client error {status} echoing {echoed_pat}"},
+            headers={"cf-ray": f"ray-text-{status}-FRA"},
+        )
+    )
+    captured: list[dict] = []
+    monkeypatch.setattr(mcp_module._usage_emitter, "emit", lambda ev: captured.append(ev))
+
+    with caplog.at_level(logging.WARNING):
+        async with Client(mcp_module.mcp) as client:
+            with pytest.raises(ToolError):
+                await client.call_tool("filing_types_list", {})
+
+    error_records = [r for r in caplog.records if r.levelno >= logging.ERROR]
+    assert not error_records, (
+        f"Unexpected ERROR log on text tool {status}: {[r.getMessage() for r in error_records]}"
+    )
+    warning_records = [
+        r for r in caplog.records
+        if r.levelno == logging.WARNING and f"status={status}" in r.getMessage()
+    ]
+    assert len(warning_records) == 1, (
+        f"Expected exactly 1 WARNING log containing status={status}, got {len(warning_records)}"
+    )
+    assert echoed_pat not in caplog.text, "Opaque API key leaked into server WARNING log"
+    assert captured and captured[-1]["status"] == "error"
+    assert captured[-1]["upstream_status"] == status
+
+
+@pytest.mark.asyncio
+async def test_direct_unlogged_4xx_raise_logs_warning_not_error(
+    mcp_module, monkeypatch, fake_access_token, respx_router, caplog
+) -> None:
+    """Direct _logged=False UpstreamHTTPError with 400 <= upstream_status < 500
+    (e.g. filings_markdown_outline HTML 404 -> _outline_unavailable) must hit
+    _ToolErrorLoggingMiddleware's 4xx branch and log exactly 1 WARNING, 0 ERROR."""
+    from fastmcp import Client
+    from fastmcp.exceptions import ToolError
+
+    _auth_as(mcp_module, monkeypatch, fake_access_token)
+    respx_router.get(f"{TEST_API_BASE}/filings/99/markdown/outline/").mock(
+        return_value=httpx.Response(404, text="<html>Not Found</html>")
+    )
+
+    with caplog.at_level(logging.WARNING):
+        async with Client(mcp_module.mcp) as client:
+            with pytest.raises(ToolError):
+                await client.call_tool("filings_markdown_outline", {"filing_id": 99})
+
+    error_records = [r for r in caplog.records if r.levelno >= logging.ERROR]
+    assert not error_records, (
+        f"Unexpected ERROR log on direct 404: {[r.getMessage() for r in error_records]}"
+    )
+    warning_records = [
+        r for r in caplog.records
+        if r.levelno == logging.WARNING
+        and "filings_markdown_outline" in r.getMessage()
+        and "status=404" in r.getMessage()
+    ]
+    assert len(warning_records) == 1, (
+        f"Expected exactly 1 middleware WARNING for direct 404, got {len(warning_records)}"
+    )
+
+
+@pytest.mark.asyncio
+async def test_batch_all_quota_logs_warning_not_error(
+    mcp_module, monkeypatch, fake_access_token, respx_router, caplog
+) -> None:
+    """filings_markdown_search_batch all-(quota) raises UpstreamHTTPError with
+    upstream_status=None and error_kind='quota_exhausted'; must log WARNING,
+    never ERROR."""
+    from fastmcp import Client
+    from fastmcp.exceptions import ToolError
+
+    _auth_as(mcp_module, monkeypatch, fake_access_token)
+    respx_router.post(f"{TEST_API_BASE}/filings/markdown/search/").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "results": [
+                    {
+                        "filing_id": 101,
+                        "query": "revenue",
+                        "status": "skipped",
+                        "reason": "quota",
+                    },
+                    {
+                        "filing_id": 102,
+                        "query": "revenue",
+                        "status": "skipped",
+                        "reason": "quota",
+                    },
+                ]
+            },
+        )
+    )
+
+    with caplog.at_level(logging.WARNING):
+        async with Client(mcp_module.mcp) as client:
+            with pytest.raises(ToolError) as ei:
+                await client.call_tool(
+                    "filings_markdown_search_batch",
+                    {"filing_ids": [101, 102], "query": "revenue"},
+                )
+
+    assert "remaining quota" in str(ei.value).lower()
+    error_records = [r for r in caplog.records if r.levelno >= logging.ERROR]
+    assert not error_records, (
+        f"Unexpected ERROR log on batch quota: {[r.getMessage() for r in error_records]}"
+    )
+    warning_records = [
+        r for r in caplog.records
+        if r.levelno == logging.WARNING and "quota_exhausted" in r.getMessage()
+    ]
+    assert len(warning_records) == 1
+
+
+@pytest.mark.asyncio
+async def test_upstream_5xx_and_transport_errors_still_log_error(
+    mcp_module, monkeypatch, fake_access_token, respx_router, caplog
+) -> None:
+    """Real server faults (5xx on structured and text tools, plus transport
+    timeouts) must continue to emit exactly 1 ERROR log with tool name and
+    traceback so Cloud Logging and GlitchTip alert and group properly."""
+    from fastmcp import Client
+    from fastmcp.exceptions import ToolError
+
+    _auth_as(mcp_module, monkeypatch, fake_access_token)
+    respx_router.get(f"{TEST_API_BASE}/companies/").mock(
+        return_value=httpx.Response(503, text="upstream down")
+    )
+    respx_router.get(f"{TEST_API_BASE}/filing-types/").mock(
+        return_value=httpx.Response(502, text="bad gateway")
+    )
+
+    # Structured 503 -> exactly 1 ERROR with tool name + exc_info traceback
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        async with Client(mcp_module.mcp) as client:
+            with pytest.raises(ToolError):
+                await client.call_tool("companies_list", {})
+    err_503 = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert len(err_503) == 1
+    assert "companies_list" in err_503[0].getMessage()
+    assert "status=503" in err_503[0].getMessage()
+    assert err_503[0].exc_info is not None
+
+    # Text tool 502 -> exactly 1 ERROR with tool name + exc_info traceback
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        async with Client(mcp_module.mcp) as client:
+            with pytest.raises(ToolError):
+                await client.call_tool("filing_types_list", {})
+    err_502 = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert len(err_502) == 1
+    assert "filing_types_list" in err_502[0].getMessage()
+    assert "status=502" in err_502[0].getMessage()
+    assert err_502[0].exc_info is not None
+
+    # Transport timeout -> exactly 1 ERROR with tool name + exc_info traceback
+    respx_router.get(f"{TEST_API_BASE}/companies/").mock(
+        side_effect=httpx.ConnectTimeout("timed out")
+    )
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        async with Client(mcp_module.mcp) as client:
+            with pytest.raises(ToolError):
+                await client.call_tool("companies_list", {})
+    err_timeout = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert len(err_timeout) == 1
+    assert "companies_list" in err_timeout[0].getMessage()
+    assert err_timeout[0].exc_info is not None

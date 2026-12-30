@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 
 import httpx
+import pytest
 
 
 def test_health(http: httpx.Client, default_base_url: str) -> None:
@@ -105,19 +106,21 @@ def test_mcp_rejects_unsupported_protocol_version(
     assert r.status_code == 400
 
 
+@pytest.mark.parametrize("version", ["2025-11-25", "2026-07-28"])
 def test_mcp_echoes_protocol_version(
-    http: httpx.Client, default_base_url: str
+    http: httpx.Client, default_base_url: str, version: str
 ) -> None:
     r = http.post(
         f"{default_base_url}/mcp",
         headers={
             "Content-Type": "application/json",
             "Accept": "application/json,text/event-stream",
-            "MCP-Protocol-Version": "2025-11-25",
+            "MCP-Protocol-Version": version,
         },
         json={"jsonrpc": "2.0", "id": 1, "method": "initialize"},
     )
-    assert r.headers.get("mcp-protocol-version") == "2025-11-25"
+    assert r.status_code == 401
+    assert r.headers.get("mcp-protocol-version") == version
 
 
 def test_www_authenticate_includes_scope(

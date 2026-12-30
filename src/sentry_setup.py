@@ -323,6 +323,37 @@ def _scrub_crumb(crumb: dict[str, Any]) -> dict[str, Any]:
     return crumb
 
 
+_EXPECTED_CLIENT_ERROR_KINDS = frozenset(
+    {
+        "quota_exhausted",
+        "spend_cap_daily",
+        "spend_ceiling_monthly",
+    }
+)
+
+
+def _is_expected_client_exc(exc: BaseException) -> bool:
+    exc_name = type(exc).__name__
+    if exc_name in {"AuthenticationError", "ToolInputError"}:
+        return True
+    if exc_name == "UpstreamHTTPError":
+        status = getattr(exc, "upstream_status", None)
+        if status is None:
+            status = getattr(exc, "status_code", None)
+        if (
+            isinstance(status, int)
+            and not isinstance(status, bool)
+            and 400 <= status < 500
+        ):
+            return True
+        if (
+            status is None
+            and getattr(exc, "error_kind", None) in _EXPECTED_CLIENT_ERROR_KINDS
+        ):
+            return True
+    return False
+
+
 def _is_expected_client_error(hint: Any) -> bool:
     """Drop expected 4xx tool/auth/input errors so GlitchTip tracks real faults."""
     if not isinstance(hint, dict):
@@ -333,13 +364,11 @@ def _is_expected_client_error(hint: Any) -> bool:
     exc = exc_info[1]
     if exc is None:
         return False
-    exc_name = type(exc).__name__
-    if exc_name in {"AuthenticationError", "ToolInputError"}:
+    if _is_expected_client_exc(exc):
         return True
-    if exc_name == "UpstreamHTTPError":
-        status = getattr(exc, "status_code", None)
-        if isinstance(status, int) and status < 500:
-            return True
+    cause = getattr(exc, "__cause__", None)
+    if isinstance(cause, BaseException) and _is_expected_client_exc(cause):
+        return True
     return False
 
 
